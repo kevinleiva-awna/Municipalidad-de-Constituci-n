@@ -230,22 +230,85 @@ Base: `${VITE_API_URL}` → `/api`
 
 | Método | Endpoint | Auth | Descripción |
 |---|---|---|---|
-| POST | `/auth/register` | Pública | Registro. Body: `{ nombre, email, password }`. Rol CIUDADANO por defecto. Devuelve `{ token, user }`. |
-| POST | `/auth/login` | Pública | Login. Body: `{ email, password }`. Devuelve `{ token, user }`. |
-| GET | `/auth/me` | Bearer | Usuario autenticado actual. |
-| PUT | `/auth/me` | Bearer | Actualiza nombre y/o password del usuario autenticado. Si se cambia password, requiere `passwordActual` válida. |
+| POST | `/auth/register` | Pública | Registro de vecino. Body: `{ nombre, apellido, email, password, rut, telefono?, direccion?, sector? }`. `rut` se valida (dígito verificador) y se guarda normalizado. `sector` se valida contra la lista de la comuna. Rol CIUDADANO forzado. En 400/409 devuelve `campo` para marcar el input que falló. |
+| POST | `/auth/login` | Pública | Login. Body: `{ email, password }`. El email se busca normalizado a minúsculas. |
+| GET | `/auth/me` | Bearer | Usuario actual. Incluye `nombreCompleto`, `createdAt` y `perfilCompleto` (false si falta apellido o RUT). |
+| PUT | `/auth/me` | Bearer | Actualiza `nombre`, `apellido`, `telefono`, `direccion`, `sector` y/o password (requiere `passwordActual`). El `rut` **solo se puede fijar una vez**: si ya existe, responde 409. |
+
+### Opciones
+
+| Método | Endpoint | Auth | Descripción |
+|---|---|---|---|
+| GET | `/opciones/sectores` | Pública | Lista de sectores/localidades de la comuna. Fuente única de verdad para el `<select>` del registro. |
 
 ### Eventos
 
 | Método | Endpoint | Auth | Descripción |
 |---|---|---|---|
-| GET | `/eventos` | Pública | Query: `categoria`, `lugar`, `tipo`, `desde`, `hasta`, `publicado` (`true`/`false`/`all`), `page`, `limit`. Responde `{ items, total, page, limit }` y header `X-Total-Count`. Default: solo publicados. |
-| GET | `/eventos/:id` | Pública | Detalle con `creadoPor.{id,nombre}`. |
-| POST | `/eventos` | ADMIN, FUNCIONARIO | Multipart/form-data con campos + `imagen` opcional (Cloudinary). |
+| GET | `/eventos` | Pública (auth opcional) | Query: `categoria`, `lugar`, `tipo`, `desde`, `hasta`, `publicado`, `page`, `limit`. Responde `{ items, total, page, limit, acceso }` + `X-Total-Count`. Cada item trae `cupos`. **Ver "Cartelera diferenciada" abajo.** |
+| GET | `/eventos/:id` | Pública (auth opcional) | Responde `{ evento, miInscripcion }`. Borradores → 404 salvo gestor. Evento fuera de la ventana anónima → **403 `REQUIERE_CUENTA`**. |
+| POST | `/eventos` | ADMIN, FUNCIONARIO | Multipart/form-data con campos + `imagen` opcional. |
 | PUT | `/eventos/:id` | ADMIN o creador FUNCIONARIO | Actualización parcial. |
-| DELETE | `/eventos/:id` | ADMIN | Eliminación dura. |
+| DELETE | `/eventos/:id` | ADMIN | Eliminación dura. Devuelve `inscripcionesEliminadas` (las inscripciones caen en cascada). |
 
 Campos del modelo `Evento`: `titulo`, `descripcion`, `fecha`, `fechaFin`, `lugar`, `artista`, `aforo`, `categoria`, `tipo`, `organizador`, `valor` (CLP, 0 = gratuito), `imagenUrl`, `publicado`.
+
+#### Cartelera diferenciada
+
+La respuesta de `/eventos` depende de si hay sesión, para dar preferencia real a los vecinos inscritos:
+
+| Quién | Qué ve | `publicado=all\|false` |
+|---|---|---|
+| **Anónimo** | Solo eventos con `fecha < fin del mes en curso` (hora de Chile). Sin `creadoPor`. | Ignorado: siempre solo publicados. |
+| **CIUDADANO** | Cartelera completa. Sin `creadoPor`. | Ignorado. |
+| **ADMIN / FUNCIONARIO** | Cartelera completa + borradores. Con `creadoPor`. | Respetado. |
+
+Al anónimo se le añade `bloqueados` con **solo conteos**, para poder dibujar el teaser sin filtrar datos:
+
+```json
+{
+  "items": [ "…solo el mes en curso…" ],
+  "total": 8,
+  "acceso": "anonimo",
+  "bloqueados": {
+    "total": 6,
+    "meses": [ { "clave": "2026-08", "anio": 2026, "mes": 8, "etiqueta": "agosto", "cantidad": 3 } ],
+    "hayMasMeses": false
+  }
+}
+```
+
+El campo `acceso` (`anonimo` | `autenticado`) permite al frontend detectar un token vencido: `authOpcional` lo degrada a anónimo en silencio, y sin esta señal el vecino vería la cartelera recortada creyendo que tiene sesión.
+
+> El corte se calcula en **hora de Chile** con `Intl` (`src/utils/fechas.js`), no con el reloj del proceso. El servidor corre en UTC: a las 23:30 del último día del mes ya es el mes siguiente en UTC, y un cálculo ingenuo desbloquearía la cartelera completa. Configurar `APP_TIMEZONE=America/Santiago`.
+
+### Inscripciones a eventos
+
+| Método | Endpoint | Auth | Descripción |
+|---|---|---|---|
+| GET | `/eventos/:id/inscripcion` | Bearer | `{ inscrito, miInscripcion, cupos }`. Para refrescar sin recargar. |
+| POST | `/eventos/:id/inscripcion` | Bearer | Reserva el cupo. 201 `{ inscripcion, cupos }`. Errores con `codigo`: `CUPOS_AGOTADOS`, `ya_inscrito`, `evento_finalizado`, `cuenta_inactiva`. |
+| DELETE | `/eventos/:id/inscripcion` | Bearer | Anula (soft cancel: `estado = CANCELADA`). Permite reinscribirse. |
+| GET | `/mis-inscripciones` | Bearer | Query: `estado` (`proximas`/`pasadas`), `page`, `limit`. |
+| GET | `/eventos/:id/asistentes` | ADMIN o creador FUNCIONARIO | Listado con **nombre y apellido**, email, RUT, teléfono y sector. Query: `q`, `estado`, `page`, `limit`. |
+| GET | `/eventos/:id/asistentes/exportar` | ADMIN o creador FUNCIONARIO | CSV `asistentes-<id>-YYYY-MM-DD.csv`, con BOM UTF-8. |
+
+**Control de aforo.** Las inscripciones confirmadas se cuentan contra `Evento.aforo` dentro de una transacción con `SELECT … FOR UPDATE` sobre la fila del evento. Sin ese bloqueo, dos clicks simultáneos en el último cupo sobrevenden: ni la transacción interactiva ni el nivel de aislamiento por defecto evitan el phantom insert. `aforo = null` es ilimitado; **`aforo = 0` significa cero cupos**, así que nunca usar un chequeo de falsy.
+
+`cupos` es `{ aforo, inscritos, disponibles, completo }`. `disponibles` se satura en 0 por si un admin baja el aforo por debajo de los ya inscritos.
+
+### Beneficios (promociones para vecinos inscritos)
+
+| Método | Endpoint | Auth | Descripción |
+|---|---|---|---|
+| GET | `/beneficios/resumen` | **Pública** | Solo `{ total, comercios }`. Alimenta el bloque-gancho del home sin filtrar el catálogo. |
+| GET | `/beneficios` | Bearer | Query: `q`, `comercio`, `tipoDescuento`, `vigentes` (`true`/`false`/`all`), `publicado`, `page`, `limit`. El vecino ve solo publicados y vigentes. |
+| GET | `/beneficios/:id` | Bearer | Detalle. Borradores → 404 salvo gestor. |
+| POST | `/beneficios` | ADMIN, FUNCIONARIO | Multipart/form-data + `imagen` opcional. |
+| PUT | `/beneficios/:id` | ADMIN o creador FUNCIONARIO | Actualización parcial. |
+| DELETE | `/beneficios/:id` | ADMIN | Eliminación dura. |
+
+`tipoDescuento`: `PORCENTAJE` (1-100, obligatorio), `MONTO` (CLP > 0, obligatorio), `DOSXUNO` u `OTRO` (fuerzan `valorDescuento = null`). La vigencia se evalúa contra el **inicio del día en Chile**, para que un beneficio que vence "hoy" siga válido todo el día.
 
 ### Administración de usuarios
 
@@ -253,8 +316,9 @@ Requieren rol **ADMIN**.
 
 | Método | Endpoint | Descripción |
 |---|---|---|
-| GET | `/admin/usuarios` | Lista con rol, estado y fecha de creación. |
-| POST | `/admin/usuarios` | Crea usuario con password temporal generada (12 chars). Body: `{ nombre, email, rol? }`. Devuelve `{ user, passwordTemporal }` — la password se muestra una única vez. |
+| GET | `/admin/usuarios` | Lista con rol, estado, datos de contacto y fecha de creación. |
+| GET | `/admin/usuarios/exportar` | CSV de vecinos para reportería territorial: incluye sector, RUT e inscripciones confirmadas. |
+| POST | `/admin/usuarios` | Crea usuario con password temporal generada (12 chars). Body: `{ nombre, apellido?, email, rol?, rut?, telefono?, direccion?, sector? }`. A diferencia del auto-registro, aquí el **RUT es opcional** (los funcionarios no lo necesitan). Devuelve `{ user, passwordTemporal }` — la password se muestra una única vez. |
 | PUT | `/admin/usuarios/:id/rol` | Cambia el rol. ADMIN no puede quitarse a sí mismo su rol. |
 | DELETE | `/admin/usuarios/:id` | Soft-delete (`activo = false`). ADMIN no puede desactivarse. |
 | POST | `/admin/usuarios/:id/reactivar` | Revierte un soft-delete. |
@@ -265,8 +329,10 @@ Requieren rol **ADMIN**.
 
 | Método | Endpoint | Descripción |
 |---|---|---|
-| GET | `/admin/stats` | Resumen en un solo request: eventos (total, publicados, borradores, próximos 7/30 días), usuarios (total, activos, por rol), distribución por categoría con porcentaje, próximos 5 eventos con creador. |
-| GET | `/admin/eventos/exportar` | Stream CSV con BOM UTF-8 — 15 columnas incluyendo URL Cloudinary. |
+| GET | `/admin/stats` | Resumen en un solo request: eventos, usuarios por rol, distribución por categoría, próximos 5 con inscritos, **inscripciones** (confirmadas, canceladas, últimos 7 días, ocupación promedio, top 5 eventos), **vecinos** (con RUT, perfil incompleto, distribución por sector) y **beneficios** (total, publicados, vigentes). |
+| GET | `/admin/eventos/exportar` | Stream CSV con BOM UTF-8 — 17 columnas, incluyendo `inscritos` y `ocupacion_pct`. |
+
+> Todos los CSV pasan el texto escrito por vecinos (`nombre`, `direccion`, `sector`) por `sanitizarCsv()`: Excel y LibreOffice ejecutan como fórmula cualquier celda que empiece con `= + - @`, y el municipio abre estos archivos en Excel.
 
 ### Newsletter
 
@@ -283,11 +349,14 @@ Requieren rol **ADMIN**.
 
 | Rol | Permisos |
 |---|---|
-| **ADMIN** | Control total: CRUD eventos (incluye DELETE), duplicar, exportar CSV, gestión de usuarios con password temporal, dashboard con métricas agregadas, suscriptores con exportación. |
-| **FUNCIONARIO** | Crear eventos, editar y duplicar solo los propios. No elimina. No gestiona usuarios. Accede al panel con sección "Eventos". |
-| **CIUDADANO** | Vista pública: home, calendario (mes/semana/día/lista/tarjetas), detalle de eventos con compartir y `.ics`, suscripción al newsletter, perfil propio editable. |
+| **Anónimo** | Cartelera **solo del mes en curso**, con tarjetas bloqueadas y conteos de lo que viene. Login, registro y newsletter. No lee beneficios ni asistentes por API. |
+| **CIUDADANO** | Todo lo del anónimo + **cartelera completa**, inscripción a eventos con control de cupos, "Mis inscripciones", catálogo de **beneficios**, perfil propio editable. |
+| **FUNCIONARIO** | Crear eventos y beneficios, editar y duplicar solo los propios. Ve los **asistentes de sus propios eventos** y los exporta. No elimina. No gestiona usuarios. |
+| **ADMIN** | Control total: CRUD de eventos y beneficios (incluye DELETE), asistentes de cualquier evento, gestión de usuarios con password temporal, dashboard con métricas, exportaciones CSV. |
 
-Las rutas del frontend declaran `meta.auth`, `meta.roles` y `meta.layout`. El `beforeEach` guard las valida y redirige por rol cuando corresponde.
+Las rutas del frontend declaran `meta.auth`, `meta.roles` y `meta.layout`. El `beforeEach` guard las valida, arrastra el destino en `?redirect=` y redirige por rol cuando corresponde. `meta.layout: 'auto'` resuelve al panel administrativo para gestores y al layout público para el vecino, de modo que un ciudadano nunca ve el sidebar de admin.
+
+> **El gating es del servidor, no del cliente.** El difuminado de las tarjetas bloqueadas es decoración: los datos de los eventos fuera de la ventana anónima nunca se envían al navegador. No mover ese filtro al frontend.
 
 ---
 
@@ -395,15 +464,19 @@ El manual de marca oficial de la Dirección de Cultura y Turismo está pendiente
 
 Incluidos en la propuesta comercial original, **fuera del MVP** por restricción de tiempo. Documentados para el handoff con Yerko Espinoza:
 
-- **Pase "SomosCultura"**: QR de beneficios, red de comercios asociados, descuentos.
+- **Pase "SomosCultura" con QR**: validación del beneficio en el local mediante código. El catálogo de beneficios y la red de comercios ya están implementados; el vecino presenta su RUT. Falta solo el QR y su lectura en el comercio.
 - **Integración con CRM/SaaS interno** de la Municipalidad (requiere documentación de APIs).
-- **Inscripción directa a eventos** con control de aforo en tiempo real.
+- **Lista de espera** cuando se agota el aforo de un evento (hoy se bloquea y se libera si alguien anula).
+- **Verificación de email y recuperación de contraseña** (no hay endpoints todavía; el enlace de "olvidé mi contraseña" apunta a un correo de contacto).
+- **Refresh tokens y revocación de sesión.** Hoy el token vive 7 días y `authMiddleware` no consulta la BD, así que una cuenta desactivada conserva acceso de lectura hasta que expire. Está mitigado en el punto crítico: crear una inscripción sí verifica `activo`.
+- **Unificar las dos copias del backend** (`backend/` en PostgreSQL y `deploy/preprod/backend/` en MySQL) con un flag de entorno para el storage y un schema por proveedor. Mantenerlas sincronizadas a mano es el riesgo estructural más grande del repo.
 - **Cartelera del teatro** integrada con la boletería existente.
 - **Notificaciones push** (Web Push vía Service Worker).
 - **Dashboard avanzado**: mapas de calor, historial de participación, segmentación de audiencia.
 - **Mapa de lugares culturales** con Leaflet/OpenStreetMap (fuera del alcance de licitación actual).
 - **Integración con redes sociales** para publicación automática.
 - **Módulo de talleres/cursos** con inscripción y lista de espera.
+- **Confirmar la lista de sectores** de `backend/src/utils/sectores.js` con la Municipalidad. La actual es provisoria; debe corresponder a las juntas de vecinos reales, porque de ahí sale la reportería territorial.
 
 ---
 
