@@ -9,19 +9,31 @@ import listPlugin from '@fullcalendar/list'
 import interactionPlugin from '@fullcalendar/interaction'
 import esLocale from '@fullcalendar/core/locales/es'
 import { useEventos } from '../../composables/useEventos'
+import { useAuthStore } from '../../stores/auth.store'
 import EventoCard from '../../components/EventoCard.vue'
+import EventoBloqueadoCard from '../../components/EventoBloqueadoCard.vue'
+import CtaRegistro from '../../components/CtaRegistro.vue'
+import EstadoVacio from '../../components/EstadoVacio.vue'
 
 const router = useRouter()
 const route = useRoute()
 const toast = useToast()
+const auth = useAuthStore()
 const { listar } = useEventos()
 
 const calendarRef = ref(null)
+const teaserRef = ref(null)
 const eventos = ref([])
 const opcionesBase = ref([])
 const cargando = ref(false)
 const cargaInicial = ref(true)
+const error = ref(false)
+const bloqueados = ref(null)
 const modo = ref('calendario') // 'calendario' | 'tarjetas'
+const avisoTeaser = ref('')
+const teaserDestacado = ref(false)
+
+const anonimo = computed(() => !auth.isAuthenticated)
 
 const filtros = reactive({
   categoria: '',
@@ -37,38 +49,44 @@ function uniques(arr) {
   return [...new Set(arr.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'))
 }
 
+const sinFiltros = computed(() => !filtros.categoria && !filtros.lugar && !filtros.tipo)
+
+// Una sola request. Antes el mount hacía dos llamadas idénticas (cargar +
+// cargarOpcionesBase) y los selects se poblaban con el mismo conjunto.
 async function cargar() {
   cargando.value = true
+  error.value = false
   try {
-    const params = { limit: 200 }
+    // El backend topa el limit en 100; pedir 200 no sirve de nada.
+    const params = { limit: 100 }
     if (filtros.categoria) params.categoria = filtros.categoria
     if (filtros.lugar)     params.lugar     = filtros.lugar
     if (filtros.tipo)      params.tipo      = filtros.tipo
-    const { items } = await listar(params)
-    eventos.value = items
-    // Si el primer evento está fuera del mes actualmente visible, salta a él
-    if (!cargaInicial.value && items.length > 0 && calendarRef.value) {
+
+    const data = await listar(params)
+    eventos.value = data.items
+    bloqueados.value = data.bloqueados
+
+    // Los selects se pueblan con el conjunto SIN filtrar, para no ir quedándose sin
+    // opciones a medida que se filtra.
+    if (cargaInicial.value || sinFiltros.value) opcionesBase.value = data.items
+
+    // Si el primer evento cae fuera del mes visible, salta a él. Para el anónimo se
+    // omite: validRange impediría el gotoDate y confundiría más que ayudar.
+    if (!cargaInicial.value && !anonimo.value && data.items.length > 0 && calendarRef.value) {
       const api = calendarRef.value.getApi()
       const view = api.view
-      const first = new Date(items[0].fecha)
+      const first = new Date(data.items[0].fecha)
       if (first < view.activeStart || first >= view.activeEnd) {
         api.gotoDate(first)
       }
     }
     cargaInicial.value = false
   } catch (err) {
+    error.value = true
     toast.error('No se pudieron cargar los eventos')
   } finally {
     cargando.value = false
-  }
-}
-
-async function cargarOpcionesBase() {
-  try {
-    const { items } = await listar({ limit: 200 })
-    opcionesBase.value = items
-  } catch {
-    /* silencioso: si falla, los selects quedan vacíos */
   }
 }
 
@@ -76,6 +94,41 @@ function limpiar() {
   filtros.categoria = ''
   filtros.lugar = ''
   filtros.tipo = ''
+}
+
+// Rango navegable para el visitante sin cuenta: solo el mes en curso.
+//
+// Se acota la navegación en vez de permitir meses futuros vacíos. Un mes en blanco es
+// la peor lectura posible ("no hay nada en agosto"), y un overlay sobre la grilla ya
+// navegada es frágil: hay que sincronizar datesSet, se recalcula en cada vista y el DOM
+// de abajo sigue siendo alcanzable por teclado.
+//
+// Con validRange, FullCalendar deshabilita prev/next con el atributo `disabled` real
+// —los lectores de pantalla lo anuncian solos— y pinta los días de relleno en gris.
+const rangoMesActual = computed(() => {
+  const hoy = new Date()
+  return {
+    start: new Date(hoy.getFullYear(), hoy.getMonth(), 1),
+    end: new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1), // `end` es exclusivo
+  }
+})
+
+const mesesBloqueadosTexto = computed(() => {
+  const nombres = (bloqueados.value?.meses || []).map((m) => m.etiqueta)
+  if (!nombres.length) return ''
+  if (nombres.length === 1) return nombres[0]
+  return `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`
+})
+
+// El botón "Meses siguientes 🔒" evita la sensación de calendario roto: en vez de
+// dejar los controles muertos, lleva al teaser y lo anuncia por aria-live.
+function mostrarTeaser() {
+  teaserRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  teaserDestacado.value = true
+  avisoTeaser.value = mesesBloqueadosTexto.value
+    ? `La cartelera de ${mesesBloqueadosTexto.value} requiere una cuenta gratuita.`
+    : 'La cartelera de los meses siguientes requiere una cuenta gratuita.'
+  setTimeout(() => { teaserDestacado.value = false }, 2000)
 }
 
 const eventosCalendario = computed(() =>
@@ -96,10 +149,20 @@ const calendarOptions = computed(() => ({
   plugins: [dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin],
   initialView: 'dayGridMonth',
   locale: esLocale,
+  // Como esto es un computed sobre auth.isAuthenticated, al iniciar sesión el
+  // calendario se libera solo, sin recargar la página.
+  validRange: anonimo.value ? rangoMesActual.value : undefined,
+  customButtons: anonimo.value
+    ? { bloqueado: { text: 'Meses siguientes 🔒', click: mostrarTeaser } }
+    : {},
   headerToolbar: {
     left: 'prev,next today',
     center: 'title',
-    right: 'dayGridMonth,timeGridWeek,timeGridDay,listMonth',
+    // Al anónimo se le ofrecen menos vistas: semana y día dentro de un solo mes no
+    // aportan y multiplican los estados vacíos.
+    right: anonimo.value
+      ? 'bloqueado dayGridMonth,listMonth'
+      : 'dayGridMonth,timeGridWeek,timeGridDay,listMonth',
   },
   buttonText: {
     today: 'Hoy',
@@ -150,7 +213,6 @@ onMounted(() => {
   if (route.query.tipo)      filtros.tipo      = String(route.query.tipo)
   if (route.query.modo === 'tarjetas') modo.value = 'tarjetas'
 
-  cargarOpcionesBase()
   cargar()
 })
 </script>
@@ -161,6 +223,15 @@ onMounted(() => {
       <p class="text-brand font-semibold uppercase tracking-[0.12em] text-xs mb-1">Agenda pública</p>
       <h1 class="text-3xl md:text-4xl font-bold text-slate-900">Calendario cultural</h1>
       <p class="text-slate-500 mt-1">Explora los próximos eventos de Constitución.</p>
+      <!-- Explicación permanente del recorte: el visitante debe entender por qué los
+           controles del calendario están limitados, sin tener que pulsar nada. -->
+      <p v-if="anonimo && bloqueados" class="text-sm text-slate-500 mt-2">
+        Sin cuenta se muestra solo la cartelera del mes en curso.
+        <button type="button" class="font-semibold text-brand hover:underline" @click="mostrarTeaser">
+          Ver qué hay más adelante
+        </button>
+      </p>
+      <p class="sr-only" role="status" aria-live="polite">{{ avisoTeaser }}</p>
     </header>
 
     <!-- Toggle de vista -->
@@ -190,8 +261,13 @@ onMounted(() => {
     </div>
 
     <div class="bg-white rounded-2xl shadow-soft p-5 flex flex-wrap items-end gap-3 border border-slate-100">
+      <!-- Para el anónimo los selects solo contienen valores del mes en curso: es la
+           consecuencia correcta de no enviar los datos bloqueados. Se etiqueta en vez
+           de simularlo. -->
       <label class="block min-w-[150px] flex-1">
-        <span class="text-[11px] text-slate-500 uppercase tracking-[0.08em] font-semibold">Categoría</span>
+        <span class="text-[11px] text-slate-500 uppercase tracking-[0.08em] font-semibold">
+          Categoría<span v-if="anonimo && bloqueados" class="normal-case tracking-normal font-normal"> · del mes en curso</span>
+        </span>
         <select v-model="filtros.categoria" class="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition">
           <option value="">Todas</option>
           <option v-for="c in categoriasDisponibles" :key="c" :value="c">{{ c }}</option>
@@ -227,7 +303,10 @@ onMounted(() => {
         </span>
         <span v-else class="inline-flex items-center gap-1.5 text-sm text-brand font-semibold">
           <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-          {{ eventos.length }} eventos
+          <template v-if="bloqueados">
+            {{ eventos.length }} este mes · {{ bloqueados.total }} bloqueados 🔒
+          </template>
+          <template v-else>{{ eventos.length }} eventos</template>
         </span>
       </div>
     </div>
@@ -262,7 +341,52 @@ onMounted(() => {
 
       <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         <EventoCard v-for="ev in eventosOrdenados" :key="ev.id" :evento="ev" />
+        <EventoBloqueadoCard
+          v-for="mes in (bloqueados?.meses || [])"
+          :key="mes.clave"
+          :mes="mes"
+          :redirect="route.fullPath"
+        />
       </div>
+    </div>
+
+    <!-- Teaser: visible en ambos modos, solo para el anónimo con meses bloqueados -->
+    <div
+      v-if="anonimo && bloqueados && !error"
+      ref="teaserRef"
+      class="rounded-2xl transition-shadow"
+      :class="teaserDestacado ? 'ring-2 ring-brand ring-offset-4' : ''"
+    >
+      <CtaRegistro
+        variant="soft"
+        icono="candado"
+        :redirect="route.fullPath"
+        titulo="La cartelera completa es para vecinos registrados"
+        :descripcion="`Hay ${bloqueados.total} ${bloqueados.total === 1 ? 'evento' : 'eventos'} más${mesesBloqueadosTexto ? ` en ${mesesBloqueadosTexto}` : ''}${bloqueados.hayMasMeses ? ' y en los meses siguientes' : ''}. Crea tu cuenta gratis para verlos, inscribirte y acceder a los beneficios.`"
+      >
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <EventoBloqueadoCard
+            v-for="mes in bloqueados.meses.slice(0, 3)"
+            :key="mes.clave"
+            :mes="mes"
+            :redirect="route.fullPath"
+          />
+        </div>
+      </CtaRegistro>
+    </div>
+
+    <!-- Error de carga -->
+    <div v-if="error" class="bg-white rounded-2xl shadow-soft border border-slate-100">
+      <EstadoVacio
+        variant="error"
+        titulo="No se pudo cargar el calendario"
+        mensaje="Revisa tu conexión e inténtalo de nuevo."
+      >
+        <button
+          class="inline-flex items-center gap-2 bg-brand text-white px-5 py-2.5 rounded-xl hover:bg-brand-600 transition shadow-brand font-semibold"
+          @click="cargar"
+        >Reintentar</button>
+      </EstadoVacio>
     </div>
   </section>
 </template>

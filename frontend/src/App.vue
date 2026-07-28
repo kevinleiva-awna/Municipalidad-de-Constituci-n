@@ -5,8 +5,21 @@ import Navbar from './components/Navbar.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import AdminLayout from './layouts/AdminLayout.vue'
 
+import { useAuthStore } from './stores/auth.store'
+
 const route = useRoute()
-const layout = computed(() => route.meta.layout || (route.meta.bare ? 'bare' : 'default'))
+const auth = useAuthStore()
+
+// 'auto' es para vistas compartidas como /perfil: el gestor las ve dentro del panel
+// administrativo, el vecino con el navbar público. Meter a un ciudadano al
+// AdminLayout (sidebar oscuro "Panel admin") sería desconcertante.
+const layout = computed(() => {
+  const declarado = route.meta.layout || (route.meta.bare ? 'bare' : 'default')
+  if (declarado === 'auto') {
+    return ['ADMIN', 'FUNCIONARIO'].includes(auth.rol) ? 'admin' : 'default'
+  }
+  return declarado
+})
 </script>
 
 <template>

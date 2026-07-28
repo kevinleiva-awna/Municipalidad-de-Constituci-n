@@ -41,8 +41,29 @@ const stats = computed(() => {
       icon: 'user-group',
       gradient: 'from-amber-500 to-amber-700',
     },
+    // Bloques nuevos. Se usa optional chaining porque un backend anterior al despliegue
+    // no los devuelve y el panel no debería caerse por eso.
+    {
+      label: 'Inscripciones',
+      value: data.value.inscripciones?.confirmadas ?? 0,
+      change: `${data.value.inscripciones?.ultimos7dias ?? 0} en los últimos 7 días`,
+      icon: 'clock',
+      gradient: 'from-sky-500 to-sky-700',
+    },
+    {
+      label: 'Beneficios vigentes',
+      value: data.value.beneficios?.vigentes ?? 0,
+      change: `${data.value.beneficios?.total ?? 0} en total`,
+      icon: 'user-group',
+      gradient: 'from-rose-500 to-rose-700',
+    },
   ]
 })
+
+// Vecinos con perfil incompleto: son los migrados sin apellido ni RUT, que no pueden
+// inscribirse a eventos hasta completarlo.
+const perfilesIncompletos = computed(() => data.value?.vecinos?.perfilIncompleto ?? 0)
+const vecinosPorSector = computed(() => data.value?.vecinos?.porSector ?? [])
 
 const distribucionRoles = computed(() => {
   if (!data.value) return []

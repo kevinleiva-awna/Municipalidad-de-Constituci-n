@@ -62,9 +62,16 @@ function puedeEditar(evento) {
 }
 
 async function confirmarEliminar(evento) {
+  // Borrar el evento arrastra en cascada las inscripciones de los vecinos. Si hay
+  // gente inscrita, hay que decirlo explícitamente antes de borrar.
+  const inscritos = evento.cupos?.inscritos || 0
+  const aviso = inscritos > 0
+    ? ` Este evento tiene ${inscritos} ${inscritos === 1 ? 'vecino inscrito' : 'vecinos inscritos'} y se eliminarán también sus inscripciones.`
+    : ''
+
   const ok = await confirm({
     title: `Eliminar "${evento.titulo}"`,
-    message: 'Esta acción no se puede deshacer. El evento y sus referencias serán eliminados permanentemente.',
+    message: `Esta acción no se puede deshacer.${aviso}`,
     confirmText: 'Eliminar',
     cancelText: 'Cancelar',
     variant: 'danger',
@@ -183,6 +190,7 @@ onMounted(cargar)
               <th class="px-5 py-3">Cuándo</th>
               <th class="px-5 py-3">Lugar</th>
               <th class="px-5 py-3">Tipo</th>
+              <th class="px-5 py-3">Inscritos</th>
               <th class="px-5 py-3">Estado</th>
               <th class="px-5 py-3">Creador</th>
               <th class="px-5 py-3 text-right">Acciones</th>
@@ -217,6 +225,16 @@ onMounted(cargar)
               <td class="px-5 py-4">
                 <span class="inline-flex text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">{{ ev.tipo }}</span>
               </td>
+              <td class="px-5 py-4 whitespace-nowrap">
+                <RouterLink
+                  v-if="ev.cupos"
+                  :to="`/admin/eventos/${ev.id}/asistentes`"
+                  class="text-sm font-semibold text-slate-700 hover:text-brand transition"
+                >
+                  {{ ev.cupos.inscritos }} / {{ ev.cupos.aforo ?? '∞' }}
+                </RouterLink>
+                <span v-else class="text-sm text-slate-400">—</span>
+              </td>
               <td class="px-5 py-4">
                 <span
                   :class="ev.publicado ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'"
@@ -226,13 +244,24 @@ onMounted(cargar)
                   {{ ev.publicado ? 'Publicado' : 'Borrador' }}
                 </span>
               </td>
-              <td class="px-5 py-4 text-slate-600 text-sm">{{ ev.creadoPor?.nombre || '—' }}</td>
+              <td class="px-5 py-4 text-slate-600 text-sm">
+                {{ [ev.creadoPor?.nombre, ev.creadoPor?.apellido].filter(Boolean).join(' ') || '—' }}
+              </td>
               <td class="px-5 py-4">
                 <div class="flex items-center justify-end gap-1">
                   <RouterLink :to="`/eventos/${ev.id}`" title="Ver" class="p-2 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                       <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                    </svg>
+                  </RouterLink>
+                  <RouterLink
+                    :to="`/admin/eventos/${ev.id}/asistentes`"
+                    title="Ver asistentes"
+                    class="p-2 rounded-lg hover:bg-emerald-50 text-emerald-600 hover:text-emerald-700 transition"
+                  >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
                     </svg>
                   </RouterLink>
                   <button

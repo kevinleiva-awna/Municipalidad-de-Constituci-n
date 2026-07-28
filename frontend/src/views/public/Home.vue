@@ -4,17 +4,33 @@ import { RouterLink } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { useEventos } from '../../composables/useEventos'
 import { useNewsletter } from '../../composables/useNewsletter'
+import { useBeneficios } from '../../composables/useBeneficios'
 import { useAuthStore } from '../../stores/auth.store'
 import EventoCard from '../../components/EventoCard.vue'
+import EventoBloqueadoCard from '../../components/EventoBloqueadoCard.vue'
+import BeneficioCard from '../../components/BeneficioCard.vue'
+import CtaRegistro from '../../components/CtaRegistro.vue'
+import EstadoVacio from '../../components/EstadoVacio.vue'
 
 const auth = useAuthStore()
 const toast = useToast()
 const { listar } = useEventos()
 const { suscribir } = useNewsletter()
+const { listar: listarBeneficios, resumenPublico } = useBeneficios()
 
 const eventos = ref([])
 const totalEventos = ref(0)
 const cargando = ref(true)
+const error = ref(false)
+// Metadatos de la cartelera bloqueada para anónimos: { total, meses[] }. El backend no
+// envía los datos de esos eventos, solo estos conteos.
+const bloqueados = ref(null)
+const beneficios = ref([])
+const resumenBeneficios = ref(null)
+
+// Máximo de tarjetas con candado en la grilla. Con más, el Home se llena de candados;
+// el resto se resume en el texto del CTA.
+const MAX_TARJETAS_BLOQUEADAS = 3
 
 const newsletterForm = reactive({ nombre: '', email: '' })
 const newsletterOk = ref(false)
@@ -36,11 +52,32 @@ async function enviarSuscripcion() {
   }
 }
 
-const ahora = new Date().toISOString()
-
 const proximos = computed(() =>
   eventos.value.filter((e) => new Date(e.fecha) >= new Date()).slice(0, 6)
 )
+
+// Mes en curso en texto, para el copy del CTA. Es la fecha de hoy en el cliente, no un
+// dato del backend, así que calcularlo acá es correcto.
+const mesActual = computed(() => new Date().toLocaleDateString('es-CL', { month: 'long' }))
+
+const tarjetasBloqueadas = computed(() => (bloqueados.value?.meses || []).slice(0, MAX_TARJETAS_BLOQUEADAS))
+
+// "agosto y septiembre" / "agosto, septiembre y octubre"
+const mesesBloqueadosTexto = computed(() => {
+  const nombres = (bloqueados.value?.meses || []).map((m) => m.etiqueta)
+  if (!nombres.length) return ''
+  if (nombres.length === 1) return nombres[0]
+  return `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`
+})
+
+const descripcionBloqueados = computed(() => {
+  const b = bloqueados.value
+  if (!b) return ''
+  const plural = b.total === 1 ? 'evento más' : 'eventos más'
+  const meses = mesesBloqueadosTexto.value
+  return `Hay ${b.total} ${plural}${meses ? ` en ${meses}` : ''}${b.hayMasMeses ? ' y en los meses siguientes' : ''}. `
+    + 'Crea tu cuenta gratis para verlos completos, inscribirte y acceder a los beneficios para vecinos.'
+})
 
 const categoriasAgrupadas = computed(() => {
   const map = new Map()
@@ -77,18 +114,56 @@ function iconoCategoria(categoria) {
 
 async function cargar() {
   cargando.value = true
+  error.value = false
   try {
-    const { items, total } = await listar({ limit: 100, desde: ahora })
-    eventos.value = items
-    totalEventos.value = total
+    // `ahora` se calcula acá y no en el scope del módulo: antes se evaluaba una sola
+    // vez al importar, y con la PWA instalada la pestaña queda abierta días, así que el
+    // filtro quedaba obsoleto.
+    const ahora = new Date().toISOString()
+    const data = await listar({ limit: 100, desde: ahora })
+    eventos.value = data.items
+    totalEventos.value = data.total
+    bloqueados.value = data.bloqueados
   } catch (err) {
+    error.value = true
     toast.error('No se pudieron cargar los eventos')
   } finally {
     cargando.value = false
   }
 }
 
-onMounted(cargar)
+// Gancho de beneficios. Al vecino se le muestran 3 reales; al anónimo, solo el conteo
+// agregado (el endpoint /resumen no expone títulos ni nombres de comercio).
+async function cargarBeneficios() {
+  if (auth.isAuthenticated) {
+    try {
+      const data = await listarBeneficios({ limit: 3 })
+      beneficios.value = data.items
+      resumenBeneficios.value = { total: data.total }
+    } catch {
+      beneficios.value = []
+    }
+    return
+  }
+  try {
+    resumenBeneficios.value = await resumenPublico()
+  } catch {
+    resumenBeneficios.value = null
+  }
+}
+
+const textoResumenBeneficios = computed(() => {
+  const r = resumenBeneficios.value
+  if (!r?.total) return 'Convenios con comercios de la comuna, solo para vecinos registrados.'
+  const b = `${r.total} ${r.total === 1 ? 'beneficio activo' : 'beneficios activos'}`
+  if (!r.comercios) return `${b} para vecinos registrados.`
+  return `${b} en ${r.comercios} ${r.comercios === 1 ? 'comercio local' : 'comercios locales'}.`
+})
+
+onMounted(() => {
+  cargar()
+  cargarBeneficios()
+})
 </script>
 
 <template>
@@ -154,9 +229,16 @@ onMounted(cargar)
     <!-- Stats flotantes sobre el hero -->
     <section class="max-w-6xl mx-auto px-6 -mt-16 relative z-10">
       <div class="bg-white rounded-3xl shadow-soft-lg p-2 md:p-3 grid grid-cols-3">
+        <!-- La cifra suma los bloqueados: si no, al visitante sin cuenta el número cae
+             de 20 a 3 y parece que la Municipalidad no programa nada. -->
         <div class="px-4 py-5 md:px-6 md:py-6 text-center md:text-left">
           <p class="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Eventos próximos</p>
-          <p class="text-3xl md:text-4xl font-bold text-slate-900 mt-1">{{ totalEventos }}</p>
+          <p class="text-3xl md:text-4xl font-bold text-slate-900 mt-1">
+            {{ totalEventos + (bloqueados?.total || 0) }}
+          </p>
+          <p v-if="bloqueados" class="text-[11px] text-slate-500 mt-1">
+            {{ totalEventos }} visibles · {{ bloqueados.total }} con cuenta 🔒
+          </p>
         </div>
         <div class="px-4 py-5 md:px-6 md:py-6 text-center md:text-left border-x border-slate-100">
           <p class="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Categorías</p>
@@ -223,13 +305,102 @@ onMounted(cargar)
         </div>
       </div>
 
+      <!-- Error de carga: antes solo salía un toast y quedaba el estado vacío, así que
+           el visitante creía que no había eventos. -->
+      <div v-else-if="error" class="bg-white rounded-2xl shadow-soft border border-slate-100">
+        <EstadoVacio
+          variant="error"
+          titulo="No se pudo cargar la cartelera"
+          mensaje="Revisa tu conexión e inténtalo de nuevo."
+        >
+          <button
+            class="inline-flex items-center gap-2 bg-brand text-white px-5 py-2.5 rounded-xl hover:bg-brand-600 transition shadow-brand font-semibold"
+            @click="cargar"
+          >Reintentar</button>
+        </EstadoVacio>
+      </div>
+
+      <!-- Fin de mes: quedan 0 eventos visibles pero sí hay bloqueados. Es el caso que
+           más se malinterpreta: el sitio parece vacío justo cuando hay más programado. -->
+      <div v-else-if="!proximos.length && bloqueados" class="bg-white rounded-2xl shadow-soft border border-slate-100">
+        <EstadoVacio
+          titulo="No quedan eventos este mes"
+          :mensaje="`La cartelera de ${mesesBloqueadosTexto} ya está publicada: ${bloqueados.total} ${bloqueados.total === 1 ? 'evento' : 'eventos'} esperando. Regístrate para verla.`"
+        >
+          <RouterLink
+            to="/register"
+            class="inline-flex items-center gap-2 bg-brand text-white px-5 py-2.5 rounded-xl hover:bg-brand-600 transition shadow-brand font-semibold"
+          >Crear cuenta gratis</RouterLink>
+        </EstadoVacio>
+      </div>
+
       <div v-else-if="!proximos.length" class="bg-white rounded-2xl p-12 text-center text-slate-500 shadow-soft">
         Aún no hay eventos programados. Vuelve pronto.
       </div>
 
+      <!-- Las tarjetas bloqueadas van en la MISMA grilla que los eventos reales, para
+           que el corte se lea como continuación natural de la cartelera y no como una
+           sección aparte. -->
       <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         <EventoCard v-for="ev in proximos" :key="ev.id" :evento="ev" />
+        <EventoBloqueadoCard
+          v-for="mes in tarjetasBloqueadas"
+          :key="mes.clave"
+          :mes="mes"
+          redirect="/calendario"
+        />
       </div>
+
+      <div v-if="bloqueados && !error" class="mt-10">
+        <CtaRegistro
+          variant="brand"
+          icono="candado"
+          :titulo="`Esta es solo la cartelera de ${mesActual}`"
+          :descripcion="descripcionBloqueados"
+        />
+      </div>
+    </section>
+
+    <!-- Beneficios: gancho para el anónimo, vitrina real para el vecino registrado -->
+    <section class="max-w-6xl mx-auto px-6 pb-20">
+      <template v-if="auth.isAuthenticated">
+        <header class="flex flex-wrap items-end justify-between gap-3 mb-8">
+          <div>
+            <p class="text-brand font-semibold uppercase tracking-[0.12em] text-sm mb-2">Solo para vecinos inscritos</p>
+            <h2 class="text-3xl md:text-4xl font-bold text-slate-900">Beneficios</h2>
+            <p class="text-slate-600 mt-2">{{ textoResumenBeneficios }}</p>
+          </div>
+          <RouterLink to="/beneficios" class="group inline-flex items-center gap-2 text-brand font-semibold hover:gap-3 transition-all">
+            Ver todos
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+            </svg>
+          </RouterLink>
+        </header>
+
+        <div v-if="beneficios.length" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <BeneficioCard v-for="b in beneficios" :key="b.id" :beneficio="b" />
+        </div>
+      </template>
+
+      <CtaRegistro
+        v-else
+        variant="soft"
+        icono="regalo"
+        redirect="/beneficios"
+        titulo="Beneficios exclusivos para vecinos inscritos"
+        :descripcion="textoResumenBeneficios"
+        texto-primario="Registrarme para ver los beneficios"
+      >
+        <!-- Cascarones decorativos: aria-hidden, sin datos reales. El catálogo no viaja
+             al cliente sin sesión. -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <BeneficioCard v-for="n in 3" :key="n" bloqueado />
+        </div>
+        <template #pie>
+          Presentas tu RUT en el comercio y listo. Sin trámites ni carnés físicos.
+        </template>
+      </CtaRegistro>
     </section>
 
     <!-- Cómo funciona -->
@@ -245,9 +416,9 @@ onMounted(cargar)
           <div class="hidden md:block absolute top-8 left-[16.6%] right-[16.6%] h-px bg-gradient-to-r from-transparent via-brand/30 to-transparent"></div>
 
           <div v-for="(paso, i) in [
-            { n: '01', titulo: 'Crea tu cuenta', desc: 'Regístrate gratis y accede al calendario completo en segundos.' },
-            { n: '02', titulo: 'Explora el calendario', desc: 'Filtra por categoría, lugar o tipo y encuentra tu próximo panorama.' },
-            { n: '03', titulo: 'Descarga el evento', desc: 'Guárdalo en tu calendario personal con un solo click y no te lo pierdas.' },
+            { n: '01', titulo: 'Crea tu cuenta', desc: 'Regístrate gratis y accede a la cartelera completa, no solo al mes en curso.' },
+            { n: '02', titulo: 'Inscríbete en los eventos', desc: 'Reserva tu cupo en las actividades con capacidad limitada.' },
+            { n: '03', titulo: 'Usa tus beneficios', desc: 'Presenta tu RUT en los comercios con convenio y accede a los descuentos.' },
           ]" :key="paso.n" class="relative text-center" :style="`animation: slide-up 400ms ease ${i * 100}ms both`">
             <div class="relative inline-flex w-16 h-16 rounded-2xl bg-gradient-to-br from-brand to-brand-700 text-white items-center justify-center font-bold text-lg mb-5 shadow-brand">
               {{ paso.n }}

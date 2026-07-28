@@ -1,10 +1,12 @@
 <script setup>
-import { ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { useAuthStore } from '../../stores/auth.store'
+import { destinoSeguro } from '../../router'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const toast = useToast()
 
@@ -13,13 +15,30 @@ const password = ref('')
 const mostrarPassword = ref(false)
 const loading = ref(false)
 
+const redirect = computed(() => destinoSeguro(route.query.redirect))
+
+// Aviso contextual: quien llega aquí desde un evento bloqueado necesita entender por
+// qué se le pide iniciar sesión.
+const motivo = computed(() => {
+  if (!redirect.value) return ''
+  if (redirect.value.startsWith('/eventos/')) return 'Inicia sesión para ver este evento e inscribirte.'
+  if (redirect.value.startsWith('/beneficios')) return 'Inicia sesión para ver los beneficios para vecinos.'
+  return 'Inicia sesión para continuar.'
+})
+
+function destinoPorRol() {
+  if (auth.rol === 'ADMIN') return '/dashboard'
+  if (auth.rol === 'FUNCIONARIO') return '/admin/eventos'
+  return '/'
+}
+
 async function submit() {
   if (loading.value) return
   loading.value = true
   try {
     await auth.login(email.value, password.value)
     toast.success('Bienvenido')
-    router.push('/')
+    router.push(redirect.value || destinoPorRol())
   } catch (err) {
     toast.error(err.response?.data?.error || 'No se pudo iniciar sesión')
   } finally {
@@ -48,7 +67,20 @@ async function submit() {
         <h1 class="text-3xl md:text-4xl font-bold text-slate-900 mb-1">
           Bienvenido <span class="inline-block animate-wave origin-bottom-right">👋</span>
         </h1>
-        <p class="text-slate-500 mb-8">Ingresa a tu cuenta para continuar.</p>
+        <p class="text-slate-500 mb-6">{{ motivo || 'Ingresa a tu cuenta para continuar.' }}</p>
+
+        <div v-if="motivo" class="mb-6 rounded-xl border border-brand-200 bg-brand-50/60 px-4 py-3 flex items-start gap-3">
+          <svg class="w-5 h-5 text-brand flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round"
+              d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+          </svg>
+          <p class="text-sm text-slate-700">
+            Este contenido es para vecinos registrados.
+            <RouterLink :to="{ path: '/register', query: { redirect } }" class="font-semibold text-brand hover:underline">
+              Crear cuenta gratis
+            </RouterLink>
+          </p>
+        </div>
 
         <form @submit.prevent="submit" class="space-y-5">
           <div>
@@ -105,8 +137,14 @@ async function submit() {
             </div>
           </div>
 
+          <!-- No hay endpoint de recuperación de contraseña en el backend todavía, así
+               que el enlace apunta a la Dirección de Cultura. Un href="#" que no hace
+               nada es peor que no tenerlo. -->
           <div class="flex items-center justify-end">
-            <a href="#" class="text-sm text-brand hover:underline">¿Olvidaste tu contraseña?</a>
+            <a
+              href="mailto:cultura@constitucion.cl?subject=Recuperar%20contrase%C3%B1a%20Cultura%20Constituci%C3%B3n"
+              class="text-sm text-brand hover:underline"
+            >¿Olvidaste tu contraseña?</a>
           </div>
 
           <button
@@ -126,7 +164,10 @@ async function submit() {
 
           <p class="text-sm text-center text-slate-500">
             ¿No tienes cuenta?
-            <RouterLink to="/register" class="font-semibold text-brand hover:underline">Regístrate gratis</RouterLink>
+            <RouterLink
+              :to="{ path: '/register', query: route.query.redirect ? { redirect: route.query.redirect } : {} }"
+              class="font-semibold text-brand hover:underline"
+            >Regístrate gratis</RouterLink>
           </p>
 
           <p class="text-[11px] text-center text-slate-400">
@@ -157,24 +198,39 @@ async function submit() {
           tu comunidad.
         </h2>
 
-        <p class="text-white/85 text-lg max-w-md mb-12">
-          Más de 50 actividades culturales al mes en Constitución. Inscríbete y sé parte de la comunidad.
+        <p class="text-white/85 text-lg max-w-md mb-10">
+          Cartelera, inscripciones y beneficios de la comuna en un solo lugar.
         </p>
 
-        <div class="grid grid-cols-3 gap-6 max-w-md">
-          <div>
-            <p class="text-3xl font-bold">+50</p>
-            <p class="text-white/70 text-sm uppercase tracking-wide mt-1">Eventos</p>
-          </div>
-          <div>
-            <p class="text-3xl font-bold">+8</p>
-            <p class="text-white/70 text-sm uppercase tracking-wide mt-1">Lugares</p>
-          </div>
-          <div>
-            <p class="text-3xl font-bold">+1.500</p>
-            <p class="text-white/70 text-sm uppercase tracking-wide mt-1">Inscritos</p>
-          </div>
-        </div>
+        <!-- Antes había tres cifras inventadas y fijas en el código (+50 eventos,
+             +8 lugares, +1.500 inscritos). En un sitio municipal, publicar datos
+             falsos no corresponde: se reemplazan por lo que la cuenta sí entrega. -->
+        <ul class="space-y-3 text-white/90 max-w-md">
+          <li class="flex items-center gap-3">
+            <span class="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center flex-shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+            <span>Cartelera completa, no solo el mes en curso</span>
+          </li>
+          <li class="flex items-center gap-3">
+            <span class="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center flex-shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+            <span>Inscripción a eventos con cupo limitado</span>
+          </li>
+          <li class="flex items-center gap-3">
+            <span class="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center flex-shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+            <span>Beneficios con comercios locales</span>
+          </li>
+        </ul>
       </div>
     </div>
   </div>

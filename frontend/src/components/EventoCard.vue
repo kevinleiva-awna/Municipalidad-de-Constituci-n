@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import BadgeCupos from './BadgeCupos.vue'
 
 const props = defineProps({
   evento: { type: Object, required: true },
@@ -24,17 +25,17 @@ const valorTexto = computed(() =>
 <template>
   <RouterLink
     :to="`/eventos/${evento.id}`"
-    class="group relative bg-white rounded-2xl shadow-soft hover:shadow-soft-lg hover:-translate-y-1 transition-all duration-300 overflow-hidden flex flex-col border border-slate-100"
+    class="card-evento card-evento-hover group"
   >
     <!-- Imagen -->
-    <div class="relative aspect-[16/10] overflow-hidden">
+    <div class="card-media">
       <img
         v-if="evento.imagenUrl"
         :src="evento.imagenUrl"
         :alt="evento.titulo"
         class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
       />
-      <div v-else class="w-full h-full bg-gradient-to-br from-brand-400 via-brand to-brand-700 flex items-center justify-center relative">
+      <div v-else class="card-media-fallback">
         <div class="absolute inset-0 opacity-20"
           style="background-image: radial-gradient(circle at 30% 30%, white 0, transparent 40%), radial-gradient(circle at 70% 70%, white 0, transparent 50%);">
         </div>
@@ -91,8 +92,14 @@ const valorTexto = computed(() =>
         {{ evento.descripcion }}
       </p>
 
+      <!-- Cupos: solo si el evento tiene aforo definido. Sin límite no aporta nada
+           en una tarjeta de descubrimiento. -->
+      <div v-if="evento.cupos && evento.cupos.aforo !== null" class="mt-3">
+        <BadgeCupos :cupos="evento.cupos" />
+      </div>
+
       <!-- Footer -->
-      <div class="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between">
+      <div class="mt-auto pt-4 border-t border-slate-100 flex items-center justify-between">
         <span class="text-xs text-slate-400">{{ evento.organizador || evento.creadoPor?.nombre || 'Municipalidad' }}</span>
         <span class="inline-flex items-center gap-1 text-sm font-semibold text-brand opacity-0 group-hover:opacity-100 transition">
           Ver detalles

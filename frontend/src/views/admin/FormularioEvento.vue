@@ -45,7 +45,9 @@ async function cargar() {
   if (!idCarga) return
   cargando.value = true
   try {
-    const ev = await obtener(idCarga)
+    // obtener() devuelve el payload completo ({ evento, miInscripcion }); acá solo
+    // interesa el evento.
+    const { evento: ev } = await obtener(idCarga)
     if (esDuplicado.value) {
       duplicadoDe.value = ev.titulo
     }

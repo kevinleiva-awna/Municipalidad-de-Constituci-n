@@ -11,29 +11,23 @@ const secciones = computed(() => [
   {
     titulo: 'Gestión',
     items: [
-      { to: '/dashboard',          label: 'Panel',       roles: ['ADMIN'],                icon: 'dashboard' },
-      { to: '/admin/eventos',      label: 'Eventos',     roles: ['ADMIN', 'FUNCIONARIO'], icon: 'calendar'  },
-      { to: '/admin/usuarios',     label: 'Usuarios',    roles: ['ADMIN'],                icon: 'users'     },
-      { to: '/admin/suscriptores', label: 'Suscriptores', roles: ['ADMIN'],               icon: 'mail'      },
+      { to: '/dashboard',          label: 'Panel',        roles: ['ADMIN'],                icon: 'dashboard' },
+      { to: '/admin/eventos',      label: 'Eventos',      roles: ['ADMIN', 'FUNCIONARIO'], icon: 'calendar'  },
+      { to: '/admin/beneficios',   label: 'Beneficios',   roles: ['ADMIN', 'FUNCIONARIO'], icon: 'gift'      },
+      { to: '/admin/usuarios',     label: 'Usuarios',     roles: ['ADMIN'],                icon: 'users'     },
+      { to: '/admin/suscriptores', label: 'Suscriptores', roles: ['ADMIN'],                icon: 'mail'      },
     ],
   },
   {
     titulo: 'Cuenta',
     items: [
-      { to: '/perfil', label: 'Mi perfil', roles: ['ADMIN', 'FUNCIONARIO', 'CIUDADANO'], icon: 'user' },
+      { to: '/perfil',           label: 'Mi perfil',         roles: ['ADMIN', 'FUNCIONARIO', 'CIUDADANO'], icon: 'user' },
+      // Los funcionarios también son vecinos y pueden inscribirse a eventos.
+      { to: '/mi/inscripciones', label: 'Mis inscripciones', roles: ['ADMIN', 'FUNCIONARIO', 'CIUDADANO'], icon: 'ticket' },
     ],
   },
 ].map((s) => ({ ...s, items: s.items.filter((i) => i.roles.includes(auth.rol)) }))
  .filter((s) => s.items.length > 0))
-
-const iniciales = computed(() =>
-  (auth.user?.nombre || '?')
-    .split(' ')
-    .map((w) => w[0])
-    .slice(0, 2)
-    .join('')
-    .toUpperCase()
-)
 
 function logout() {
   auth.logout()
@@ -100,6 +94,12 @@ function logout() {
               <svg v-else-if="link.icon === 'user'" class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
               </svg>
+              <svg v-else-if="link.icon === 'gift'" class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 11.25v8.25a1.5 1.5 0 0 1-1.5 1.5H5.25a1.5 1.5 0 0 1-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 1 0 9.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1 1 14.625 7.5H12m0 0V21m-8.625-9.75h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z" />
+              </svg>
+              <svg v-else-if="link.icon === 'ticket'" class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 6v.75m0 3v.75m0 3v.75m0 3V18m-9-5.25h5.25M7.5 15h3M3.375 5.25c-.621 0-1.125.504-1.125 1.125v3.026a2.999 2.999 0 0 1 0 5.198v3.026c0 .621.504 1.125 1.125 1.125h17.25c.621 0 1.125-.504 1.125-1.125v-3.026a2.999 2.999 0 0 1 0-5.198V6.375c0-.621-.504-1.125-1.125-1.125H3.375Z" />
+              </svg>
               <span class="flex-1">{{ link.label }}</span>
               <span class="indicator"></span>
             </RouterLink>
@@ -128,10 +128,10 @@ function logout() {
       <div class="p-4">
         <div class="p-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-sm flex items-center gap-3">
           <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-white/25 to-white/10 flex items-center justify-center font-bold text-white">
-            {{ iniciales }}
+            {{ auth.iniciales }}
           </div>
           <RouterLink to="/perfil" class="flex-1 min-w-0 text-white">
-            <p class="font-semibold truncate leading-tight">{{ auth.user?.nombre }}</p>
+            <p class="font-semibold truncate leading-tight">{{ auth.nombreCompleto || auth.user?.nombre }}</p>
             <p class="text-[11px] text-white/60 uppercase tracking-wide mt-0.5">{{ auth.rol }}</p>
           </RouterLink>
           <button

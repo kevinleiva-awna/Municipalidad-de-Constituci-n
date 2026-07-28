@@ -39,10 +39,24 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/eventos'),
+            // Solo se cachea la cartelera ANÓNIMA.
+            //
+            // La respuesta de /api/eventos ahora depende de si hay sesión: el
+            // anónimo recibe solo el mes en curso, el vecino registrado la
+            // cartelera completa. Sin el chequeo del header Authorization, un
+            // vecino que acaba de registrarse recibiría durante 5 minutos la
+            // respuesta anónima recortada desde caché y vería su cartelera
+            // bloqueada aun teniendo sesión — reportado como "el registro no
+            // funciona".
+            //
+            // Las respuestas autenticadas van siempre a la red y no se guardan.
+            // /api/beneficios y /api/mis-inscripciones no se cachean en absoluto:
+            // son datos privados.
+            urlPattern: ({ url, request }) => url.pathname.startsWith('/api/eventos')
+              && !request.headers.has('authorization'),
             handler: 'NetworkFirst',
             options: {
-              cacheName: 'api-eventos',
+              cacheName: 'api-eventos-publico',
               networkTimeoutSeconds: 8,
               expiration: { maxEntries: 40, maxAgeSeconds: 60 * 5 },
               cacheableResponse: { statuses: [200] },

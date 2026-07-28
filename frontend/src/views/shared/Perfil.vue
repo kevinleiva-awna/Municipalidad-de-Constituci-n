@@ -1,18 +1,32 @@
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import axios from 'axios'
+import { useRoute } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { useAuthStore } from '../../stores/auth.store'
+import MiCuentaTabs from '../../components/MiCuentaTabs.vue'
+import CampoTexto from '../../components/CampoTexto.vue'
+import { canonicoRut, formatearRut, limpiarRut, validarRut } from '../../utils/rut'
+import { canonicoTelefono, formatearTelefono, telefonoValido } from '../../utils/telefono'
 
 const auth = useAuthStore()
 const toast = useToast()
+const route = useRoute()
 
-const guardandoNombre = ref(false)
+const guardandoDatos = ref(false)
 const guardandoPassword = ref(false)
 const mostrarPasswordActual = ref(false)
 const mostrarPasswordNueva = ref(false)
+const sectores = ref([])
+const errores = reactive({})
 
-const formNombre = reactive({
-  nombre: auth.user?.nombre || '',
+const formDatos = reactive({
+  nombre: '',
+  apellido: '',
+  rut: '',
+  telefono: '',
+  direccion: '',
+  sector: '',
 })
 
 const formPassword = reactive({
@@ -21,13 +35,56 @@ const formPassword = reactive({
   passwordConfirmacion: '',
 })
 
-const iniciales = computed(() =>
-  (auth.user?.nombre || '?')
-    .split(' ')
-    .map((w) => w[0])
-    .slice(0, 2)
-    .join('')
-    .toUpperCase()
+// El RUT se puede escribir una sola vez. Es lo que permite a los usuarios anteriores
+// a la migración poder inscribirse; cambiar uno ya guardado pasa por la Municipalidad,
+// para que nadie mute su identidad después de haber usado beneficios.
+const rutBloqueado = computed(() => Boolean(auth.user?.rut))
+
+function hidratarForm() {
+  const u = auth.user
+  if (!u) return
+  formDatos.nombre = u.nombre || ''
+  formDatos.apellido = u.apellido || ''
+  formDatos.rut = u.rut ? formatearRut(u.rut) : ''
+  formDatos.telefono = u.telefono ? formatearTelefono(u.telefono) : ''
+  formDatos.direccion = u.direccion || ''
+  formDatos.sector = u.sector || ''
+}
+
+onMounted(async () => {
+  hidratarForm()
+  // Una sesión abierta desde antes de la migración tiene en localStorage un `user`
+  // sin apellido ni RUT. Sin este refresco el vecino vería el banner de perfil
+  // incompleto aunque ya los tenga guardados en el servidor.
+  auth.refrescarUsuario().catch(() => {})
+
+  try {
+    const { data } = await axios.get('/opciones/sectores')
+    sectores.value = data.sectores || []
+  } catch {
+    sectores.value = []
+  }
+})
+
+watch(() => auth.user, hidratarForm)
+
+// Quien llega desde el botón de inscripción viene por un campo que le falta: se lleva
+// el foco ahí en vez de dejarlo buscando en un formulario de seis campos.
+const vieneDeInscripcion = computed(() => route.query.motivo === 'inscripcion')
+
+watch(
+  () => [vieneDeInscripcion.value, auth.perfilCompleto],
+  async ([viene, completo]) => {
+    if (!viene || completo) return
+    await nextTick()
+    const id = !auth.user?.apellido ? 'apellido-perfil' : 'rut-perfil'
+    const el = document.getElementById(id)
+    if (el) {
+      el.focus()
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  },
+  { immediate: true },
 )
 
 const fechaUnion = computed(() => {
@@ -37,24 +94,64 @@ const fechaUnion = computed(() => {
   })
 })
 
-async function guardarNombre() {
-  if (guardandoNombre.value) return
-  if (!formNombre.nombre.trim()) {
-    toast.error('El nombre no puede estar vacío')
+function onRutInput(e) {
+  const el = e.target
+  const alFinal = el.selectionStart === el.value.length
+  formDatos.rut = alFinal ? formatearRut(el.value) : limpiarRut(el.value)
+  if (alFinal) nextTick(() => el.setSelectionRange(formDatos.rut.length, formDatos.rut.length))
+}
+
+function onTelefonoInput(e) {
+  formDatos.telefono = formatearTelefono(e.target.value)
+}
+
+// Solo se envían los campos que cambiaron: el backend rechaza un PUT sin cambios y
+// también rechaza reescribir un RUT ya fijado.
+function cambiosPendientes() {
+  const u = auth.user || {}
+  const cambios = {}
+  if (formDatos.nombre.trim() !== (u.nombre || '')) cambios.nombre = formDatos.nombre.trim()
+  if (formDatos.apellido.trim() !== (u.apellido || '')) cambios.apellido = formDatos.apellido.trim()
+  if (formDatos.direccion.trim() !== (u.direccion || '')) cambios.direccion = formDatos.direccion.trim()
+  if (formDatos.sector !== (u.sector || '')) cambios.sector = formDatos.sector
+
+  const telNuevo = canonicoTelefono(formDatos.telefono)
+  if (telNuevo !== (u.telefono || '')) cambios.telefono = telNuevo
+
+  if (!u.rut && formDatos.rut.trim()) cambios.rut = canonicoRut(formDatos.rut)
+  return cambios
+}
+
+async function guardarDatos() {
+  if (guardandoDatos.value) return
+
+  errores.nombre = formDatos.nombre.trim() ? '' : 'El nombre no puede estar vacío'
+  errores.apellido = formDatos.apellido.trim() ? '' : 'El apellido no puede estar vacío'
+  errores.telefono = telefonoValido(formDatos.telefono) ? '' : 'El teléfono está incompleto'
+  errores.rut = (!rutBloqueado.value && formDatos.rut.trim() && !validarRut(formDatos.rut))
+    ? 'El RUT no es válido. Revisa el dígito verificador.'
+    : ''
+  if (Object.values(errores).some(Boolean)) {
+    toast.error('Revisa los campos marcados')
     return
   }
-  if (formNombre.nombre.trim() === auth.user?.nombre) {
+
+  const cambios = cambiosPendientes()
+  if (Object.keys(cambios).length === 0) {
     toast.info('No hay cambios para guardar')
     return
   }
-  guardandoNombre.value = true
+
+  guardandoDatos.value = true
   try {
-    await auth.actualizarPerfil({ nombre: formNombre.nombre })
-    toast.success('Nombre actualizado')
+    await auth.actualizarPerfil(cambios)
+    toast.success('Datos actualizados')
   } catch (err) {
-    toast.error(err.response?.data?.error || 'No se pudo actualizar')
+    const data = err.response?.data
+    if (data?.campo) errores[data.campo] = data.error
+    toast.error(data?.error || 'No se pudo actualizar')
   } finally {
-    guardandoNombre.value = false
+    guardandoDatos.value = false
   }
 }
 
@@ -98,20 +195,57 @@ function colorRol(rol) {
       <p class="text-brand font-semibold uppercase tracking-[0.12em] text-xs mb-1">Cuenta</p>
       <h1 class="text-3xl md:text-4xl font-bold text-slate-900">Mi perfil</h1>
       <p class="text-slate-500 mt-1">Actualiza tu información personal y contraseña.</p>
+      <div class="mt-4">
+        <MiCuentaTabs />
+      </div>
     </header>
+
+    <!-- Perfil incompleto: los usuarios creados antes de la migración no tienen
+         apellido ni RUT, y sin ellos no se puede armar el listado de asistentes. -->
+    <div
+      v-if="!auth.perfilCompleto"
+      class="rounded-2xl border border-amber-200 bg-amber-50 p-5 flex items-start gap-4"
+      role="status"
+    >
+      <span class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center flex-shrink-0">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round"
+            d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+        </svg>
+      </span>
+      <div>
+        <h2 class="font-bold text-amber-900">Completa tus datos para inscribirte en eventos</h2>
+        <p class="text-sm text-amber-800 mt-1">
+          <template v-if="vieneDeInscripcion">
+            Para inscribirte necesitamos tu nombre, apellido y RUT: el listado de asistentes que
+            usa la Municipalidad en la puerta del evento se arma con esos datos.
+          </template>
+          <template v-else>
+            Te faltan
+            <template v-if="!auth.user?.apellido">el apellido</template>
+            <template v-if="!auth.user?.apellido && !auth.user?.rut"> y </template>
+            <template v-if="!auth.user?.rut">el RUT</template>.
+            Son necesarios para el registro de asistentes a los eventos.
+          </template>
+        </p>
+      </div>
+    </div>
 
     <!-- Card con avatar + info -->
     <div class="bg-white rounded-2xl shadow-soft p-6 border border-slate-100">
       <div class="flex flex-col md:flex-row md:items-center gap-5">
         <div class="w-20 h-20 md:w-24 md:h-24 rounded-2xl bg-gradient-to-br from-brand to-brand-700 text-white font-bold text-2xl md:text-3xl flex items-center justify-center shadow-brand flex-shrink-0">
-          {{ iniciales }}
+          {{ auth.iniciales }}
         </div>
         <div class="flex-1 min-w-0">
-          <h2 class="text-xl font-bold text-slate-900">{{ auth.user?.nombre }}</h2>
+          <h2 class="text-xl font-bold text-slate-900">{{ auth.nombreCompleto || auth.user?.nombre }}</h2>
           <p class="text-slate-500 truncate">{{ auth.user?.email }}</p>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <span :class="colorRol(auth.rol)" class="inline-flex items-center text-xs font-semibold px-2.5 py-1 rounded-full border">
               {{ auth.rol }}
+            </span>
+            <span v-if="auth.user?.sector" class="inline-flex items-center text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+              {{ auth.user.sector }}
             </span>
             <span class="text-xs text-slate-500">Miembro desde {{ fechaUnion }}</span>
           </div>
@@ -126,36 +260,116 @@ function colorRol(rol) {
         <p class="text-sm text-slate-500">El correo no se puede modificar — contáctanos si necesitas cambiarlo.</p>
       </header>
 
-      <form @submit.prevent="guardarNombre" class="p-6 space-y-4">
-        <label class="block">
-          <span class="text-sm font-medium text-slate-700 mb-1.5 block">Nombre</span>
-          <input
-            v-model="formNombre.nombre"
-            required
-            class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition"
+      <form @submit.prevent="guardarDatos" class="p-6 space-y-4" novalidate>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label for="nombre-perfil" class="block text-sm font-medium text-slate-700 mb-1.5">
+              Nombre <span class="text-red-500" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="nombre-perfil"
+              v-model="formDatos.nombre"
+              class="input-base"
+              :class="{ 'input-error': errores.nombre }"
+              :aria-invalid="errores.nombre ? 'true' : undefined"
+            />
+            <p v-if="errores.nombre" role="alert" class="mt-1.5 text-sm text-red-600">{{ errores.nombre }}</p>
+          </div>
+
+          <div>
+            <label for="apellido-perfil" class="block text-sm font-medium text-slate-700 mb-1.5">
+              Apellido <span class="text-red-500" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="apellido-perfil"
+              v-model="formDatos.apellido"
+              class="input-base"
+              :class="{ 'input-error': errores.apellido }"
+              :aria-invalid="errores.apellido ? 'true' : undefined"
+            />
+            <p v-if="errores.apellido" role="alert" class="mt-1.5 text-sm text-red-600">{{ errores.apellido }}</p>
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label for="rut-perfil" class="block text-sm font-medium text-slate-700 mb-1.5">RUT</label>
+            <input
+              id="rut-perfil"
+              :value="formDatos.rut"
+              :disabled="rutBloqueado"
+              type="text"
+              inputmode="numeric"
+              placeholder="12.345.678-9"
+              maxlength="12"
+              class="input-base"
+              :class="{ 'input-error': errores.rut, 'bg-slate-50 text-slate-500 cursor-not-allowed': rutBloqueado }"
+              :aria-invalid="errores.rut ? 'true' : undefined"
+              @input="onRutInput"
+            />
+            <p v-if="errores.rut" role="alert" class="mt-1.5 text-sm text-red-600">{{ errores.rut }}</p>
+            <p v-else-if="rutBloqueado" class="mt-1.5 text-xs text-slate-500">
+              El RUT no se puede modificar una vez guardado. Contáctanos si hay un error.
+            </p>
+            <p v-else class="mt-1.5 text-xs text-slate-500">
+              Necesario para inscribirte en eventos y usar los beneficios.
+            </p>
+          </div>
+
+          <div>
+            <label for="telefono-perfil" class="block text-sm font-medium text-slate-700 mb-1.5">
+              Teléfono <span class="text-slate-400 font-normal">(opcional)</span>
+            </label>
+            <input
+              id="telefono-perfil"
+              :value="formDatos.telefono"
+              type="tel"
+              inputmode="numeric"
+              placeholder="+56 9 1234 5678"
+              class="input-base"
+              :class="{ 'input-error': errores.telefono }"
+              :aria-invalid="errores.telefono ? 'true' : undefined"
+              @input="onTelefonoInput"
+            />
+            <p v-if="errores.telefono" role="alert" class="mt-1.5 text-sm text-red-600">{{ errores.telefono }}</p>
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <CampoTexto
+            v-model="formDatos.direccion" label="Dirección"
+            autocomplete="street-address" placeholder="Calle y número"
+            :error="errores.direccion"
           />
-        </label>
+          <CampoTexto
+            v-model="formDatos.sector" label="Sector o localidad"
+            :opciones="sectores.length ? sectores : null"
+            texto-vacio="Selecciona tu sector"
+            placeholder="Población, villa o localidad"
+            :error="errores.sector"
+          />
+        </div>
 
         <label class="block">
           <span class="text-sm font-medium text-slate-700 mb-1.5 block">Correo electrónico</span>
           <input
             :value="auth.user?.email"
             disabled
-            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-500 cursor-not-allowed"
+            class="input-base bg-slate-50 text-slate-500 cursor-not-allowed"
           />
         </label>
 
         <div class="flex justify-end pt-2">
           <button
             type="submit"
-            :disabled="guardandoNombre"
+            :disabled="guardandoDatos"
             class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand text-white font-semibold hover:bg-brand-600 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 transition shadow-brand"
           >
-            <svg v-if="guardandoNombre" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+            <svg v-if="guardandoDatos" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
             </svg>
-            {{ guardandoNombre ? 'Guardando…' : 'Guardar cambios' }}
+            {{ guardandoDatos ? 'Guardando…' : 'Guardar cambios' }}
           </button>
         </div>
       </form>
