@@ -1,4 +1,9 @@
-// Seed pre-prod — 3 usuarios demo (uno por rol) + 10 eventos culturales reales
+// Seed pre-prod — 3 usuarios demo (uno por rol) + 10 eventos culturales + beneficios
+//
+// ⚠️  NO CORRER ESTE SEED EN PRE-PROD DESPUÉS DE LA PRIMERA CARGA.
+//     Los upsert usan `update: {}`, así que no sobreescriben datos existentes, pero
+//     tras la migración de vecinos/inscripciones/beneficios ya hay datos reales del
+//     cliente y no hay razón para volver a ejecutarlo.
 
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
@@ -8,9 +13,43 @@ const prisma = new PrismaClient();
 const PASSWORD_DEMO = 'constitucion2026';
 
 const USUARIOS = [
-  { nombre: 'Administradora Demo', email: 'admin@constitucion.cl',        rol: 'ADMIN' },
-  { nombre: 'Funcionario Demo',    email: 'funcionario@constitucion.cl',  rol: 'FUNCIONARIO' },
-  { nombre: 'Ciudadano Demo',      email: 'ciudadano@constitucion.cl',    rol: 'CIUDADANO' },
+  {
+    nombre: 'Administradora', apellido: 'Demo', email: 'admin@constitucion.cl',
+    rol: 'ADMIN', rut: '11111111-1', telefono: '+56912340001', sector: 'Centro',
+  },
+  {
+    nombre: 'Funcionario', apellido: 'Demo', email: 'funcionario@constitucion.cl',
+    rol: 'FUNCIONARIO', rut: '12345678-5', telefono: '+56912340002', sector: 'Centro',
+  },
+  {
+    nombre: 'Ciudadano', apellido: 'Demo', email: 'ciudadano@constitucion.cl',
+    rol: 'CIUDADANO', rut: '7654321-6', telefono: '+56912340003',
+    sector: 'Población Costanera',
+  },
+];
+
+// Convenios de ejemplo para que la página de beneficios no arranque vacía.
+// La Municipalidad los reemplaza por los reales desde el panel.
+const BENEFICIOS = [
+  {
+    titulo: '2x1 en entradas de teatro',
+    descripcion: 'Dos entradas por el precio de una en funciones de martes a jueves.',
+    comercio: 'Teatro Municipal de Constitución',
+    direccionComercio: 'Plaza de Armas s/n',
+    tipoDescuento: 'DOSXUNO',
+    valorDescuento: null,
+    condiciones: 'Sujeto a disponibilidad. Una promoción por vecino por función.',
+    vigenteHasta: new Date('2026-12-31T23:59:00-04:00'),
+  },
+  {
+    titulo: '$3.000 de descuento en talleres',
+    descripcion: 'Rebaja directa en el valor de cualquier taller de la Casa de la Cultura.',
+    comercio: 'Casa de la Cultura',
+    direccionComercio: "O'Higgins 450",
+    tipoDescuento: 'MONTO',
+    valorDescuento: 3000,
+    vigenteHasta: new Date('2026-12-31T23:59:00-04:00'),
+  },
 ];
 
 const EVENTOS = [
@@ -163,6 +202,16 @@ async function main() {
       await prisma.evento.create({ data: { ...e, publicado: true, creadoPorId: admin.id } });
     }
     console.log(`  eventos creados: ${EVENTOS.length}`);
+  }
+
+  const beneficiosExistentes = await prisma.beneficio.count();
+  if (beneficiosExistentes > 0) {
+    console.log(`Seed beneficios omitido — la BD ya tiene ${beneficiosExistentes}.`);
+  } else {
+    for (const b of BENEFICIOS) {
+      await prisma.beneficio.create({ data: { ...b, publicado: true, creadoPorId: admin.id } });
+    }
+    console.log(`  beneficios creados: ${BENEFICIOS.length}`);
   }
 
   console.log('Seed pre-prod listo.');

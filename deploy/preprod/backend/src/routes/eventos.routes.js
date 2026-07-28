@@ -1,15 +1,36 @@
 const express = require('express');
 const authMiddleware = require('../middleware/auth.middleware');
+const authOpcional = require('../middleware/authOpcional.middleware');
 const allowRoles = require('../middleware/roles.middleware');
 const { upload } = require('../utils/storage');
 const {
   listar, obtener, crear, actualizar, eliminar,
 } = require('../controllers/eventos.controller');
+const {
+  inscribirse, anular, estadoInscripcion, listarAsistentes, exportarAsistentes,
+} = require('../controllers/inscripciones.controller');
 
 const router = express.Router();
 
-router.get('/', listar);
-router.get('/:id', obtener);
+// authOpcional, no authMiddleware: la cartelera sigue siendo pública, pero el
+// controlador necesita saber si hay sesión para decidir cuánto muestra.
+router.get('/', authOpcional, listar);
+
+// --- Inscripciones del usuario autenticado ---
+// Declaradas antes de '/:id' por claridad; Express compara por segmentos, así que
+// no habría colisión de todas formas.
+router.get('/:id/inscripcion', authMiddleware, estadoInscripcion);
+router.post('/:id/inscripcion', authMiddleware, inscribirse);
+router.delete('/:id/inscripcion', authMiddleware, anular);
+
+// --- Asistentes (gestores) ---
+// Van bajo /api/eventos y no bajo /api/admin porque admin.routes.js tiene un
+// `router.use(authMiddleware, allowRoles('ADMIN'))` global y el FUNCIONARIO necesita
+// ver los inscritos de sus propios eventos.
+router.get('/:id/asistentes', authMiddleware, allowRoles('ADMIN', 'FUNCIONARIO'), listarAsistentes);
+router.get('/:id/asistentes/exportar', authMiddleware, allowRoles('ADMIN', 'FUNCIONARIO'), exportarAsistentes);
+
+router.get('/:id', authOpcional, obtener);
 
 router.post(
   '/',

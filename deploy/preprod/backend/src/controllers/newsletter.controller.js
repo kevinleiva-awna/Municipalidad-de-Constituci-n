@@ -1,22 +1,21 @@
 const { format } = require('@fast-csv/format');
 const prisma = require('../utils/prisma');
+const { emailValido, normalizarEmail, sanitizarCsv } = require('../utils/validaciones');
 
 const PUBLIC_SELECT = { id: true, nombre: true, email: true, activo: true, createdAt: true };
 
-function emailValido(email) {
-  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
 async function suscribir(req, res) {
-  const { nombre, email } = req.body || {};
+  const { nombre } = req.body || {};
   if (!nombre || !nombre.trim()) {
     return res.status(400).json({ error: 'El nombre es obligatorio' });
   }
+
+  const email = normalizarEmail(req.body?.email);
   if (!emailValido(email)) {
     return res.status(400).json({ error: 'Email inválido' });
   }
 
-  const existente = await prisma.suscriptor.findUnique({ where: { email: email.toLowerCase() } });
+  const existente = await prisma.suscriptor.findUnique({ where: { email } });
   if (existente) {
     if (existente.activo) {
       return res.status(200).json({ mensaje: 'Ya estabas suscrito. Gracias!', suscriptor: existente });
@@ -29,7 +28,7 @@ async function suscribir(req, res) {
   }
 
   const suscriptor = await prisma.suscriptor.create({
-    data: { nombre: nombre.trim(), email: email.toLowerCase().trim() },
+    data: { nombre: nombre.trim(), email },
   });
   return res.status(201).json({ mensaje: 'Suscripción creada', suscriptor });
 }
@@ -41,8 +40,8 @@ async function listar(req, res) {
 
   const where = q ? {
     OR: [
-      { email:  { contains: q, mode: 'insensitive' } },
-      { nombre: { contains: q, mode: 'insensitive' } },
+      { email:  { contains: q } },
+      { nombre: { contains: q } },
     ],
   } : {};
 
@@ -92,7 +91,9 @@ async function exportarCSV(req, res) {
   for (const s of suscriptores) {
     csv.write({
       id: s.id,
-      nombre: s.nombre,
+      // El nombre lo escribe el visitante: Excel ejecuta como fórmula toda celda
+      // que empiece con = + - @.
+      nombre: sanitizarCsv(s.nombre),
       email: s.email,
       activo: s.activo ? 'sí' : 'no',
       fecha_suscripcion: s.createdAt.toISOString(),
