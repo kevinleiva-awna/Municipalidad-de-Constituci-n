@@ -10,12 +10,28 @@ datasource db {
 model User {
   id           Int       @id @default(autoincrement())
   nombre       String
+  // Nullable en BD, pero obligatorio en POST /auth/register: los usuarios que ya
+  // existían tenían el nombre completo en un solo campo y no vamos a inventarles
+  // apellidos. Los antiguos lo completan desde su perfil (ver `perfilCompleto`).
+  apellido     String?
   email        String    @unique
   passwordHash String
+  // Normalizado "12345678-K", sin puntos (ver utils/rut.js). Obligatorio en el
+  // auto-registro del vecino, opcional en usuarios creados por admin.
+  rut          String?   @unique
+  telefono     String?
+  direccion    String?
+  // Junta de vecinos / localidad. Validado contra utils/sectores.js.
+  sector       String?
   rol          Rol       @default(CIUDADANO)
   activo       Boolean   @default(true)
   createdAt    DateTime  @default(now())
-  eventos      Evento[]  @relation("EventoCreador")
+
+  eventos       Evento[]      @relation("EventoCreador")
+  beneficios    Beneficio[]   @relation("BeneficioCreador")
+  inscripciones Inscripcion[]
+
+  @@index([sector])
 }
 
 enum Rol {
@@ -43,6 +59,67 @@ model Evento {
   updatedAt    DateTime  @updatedAt
   creadoPor    User?     @relation("EventoCreador", fields: [creadoPorId], references: [id])
   creadoPorId  Int?
+
+  inscripciones Inscripcion[]
+
+  // Query pública principal: publicado + rango de fecha + orderBy fecha.
+  @@index([publicado, fecha])
+  @@index([creadoPorId])
+}
+
+model Inscripcion {
+  id        Int               @id @default(autoincrement())
+  // Cascade es obligatorio, no cosmético: DELETE /api/eventos/:id es un hard
+  // delete y empezaría a devolver 500 por violación de FK en cuanto exista una
+  // inscripción apuntando al evento.
+  evento    Evento            @relation(fields: [eventoId], references: [id], onDelete: Cascade)
+  eventoId  Int
+  usuario   User              @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  usuarioId Int
+  // Anular es soft cancel, no delete: deja rastro de auditoría, permite reportería
+  // de cancelaciones y hace trivial la reinscripción sobre el unique compuesto.
+  estado      EstadoInscripcion @default(CONFIRMADA)
+  createdAt   DateTime          @default(now())
+  canceladaEn DateTime?
+
+  @@unique([eventoId, usuarioId])
+  @@index([eventoId, estado])
+  @@index([usuarioId])
+}
+
+enum EstadoInscripcion {
+  CONFIRMADA
+  CANCELADA
+}
+
+model Beneficio {
+  id                Int           @id @default(autoincrement())
+  titulo            String
+  descripcion       String?
+  comercio          String
+  direccionComercio String?
+  tipoDescuento     TipoDescuento @default(PORCENTAJE)
+  // null para DOSXUNO / OTRO. Para PORCENTAJE es 1..100, para MONTO son pesos.
+  valorDescuento    Int?
+  condiciones       String?
+  vigenteDesde      DateTime?
+  vigenteHasta      DateTime?
+  imagenUrl         String?
+  publicado         Boolean       @default(true)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  creadoPor         User?         @relation("BeneficioCreador", fields: [creadoPorId], references: [id], onDelete: SetNull)
+  creadoPorId       Int?
+
+  @@index([publicado, vigenteHasta])
+  @@index([creadoPorId])
+}
+
+enum TipoDescuento {
+  PORCENTAJE
+  MONTO
+  DOSXUNO
+  OTRO
 }
 
 model Suscriptor {

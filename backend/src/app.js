@@ -6,6 +6,9 @@ const authRoutes = require('./routes/auth.routes');
 const eventosRoutes = require('./routes/eventos.routes');
 const usuariosRoutes = require('./routes/usuarios.routes');
 const adminRoutes = require('./routes/admin.routes');
+const beneficiosRoutes = require('./routes/beneficios.routes');
+const inscripcionesRoutes = require('./routes/inscripciones.routes');
+const opcionesRoutes = require('./routes/opciones.routes');
 const { router: newsletterPublic, adminRouter: newsletterAdmin } = require('./routes/newsletter.routes');
 
 const app = express();
@@ -21,6 +24,9 @@ app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/eventos', eventosRoutes);
+app.use('/api/beneficios', beneficiosRoutes);
+app.use('/api/mis-inscripciones', inscripcionesRoutes);
+app.use('/api/opciones', opcionesRoutes);
 app.use('/api/newsletter', newsletterPublic);
 app.use('/api/admin/usuarios', usuariosRoutes);
 app.use('/api/admin/suscriptores', newsletterAdmin);
