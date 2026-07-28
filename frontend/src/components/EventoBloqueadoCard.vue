@@ -22,7 +22,7 @@ const query = computed(() => (props.redirect ? { redirect: props.redirect } : {}
 const textoCantidad = computed(() => {
   const n = props.mes.cantidad
   if (!n) return ''
-  return `${n} ${n === 1 ? 'evento' : 'eventos'} programados`
+  return n === 1 ? '1 evento programado' : `${n} eventos programados`
 })
 
 // El mensaje real sí tiene que ser accesible: el esqueleto difuminado va oculto para

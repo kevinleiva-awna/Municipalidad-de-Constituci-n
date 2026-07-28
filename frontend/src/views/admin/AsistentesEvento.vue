@@ -65,9 +65,10 @@ async function exportar() {
 
   // El archivo lleva RUT y contacto de los vecinos: es dato personal (Ley 19.628).
   // Vale la fricción de una confirmación explícita antes de que salga del sistema.
+  const n = cupos.value?.inscritos ?? total.value
   const ok = await confirm({
     title: 'Exportar datos personales',
-    message: `El archivo incluye nombre, apellido, RUT y contacto de ${cupos.value?.inscritos ?? total.value} asistentes. Úsalo solo para la gestión de este evento.`,
+    message: `El archivo incluye nombre, apellido, RUT y contacto de ${n} ${n === 1 ? 'asistente' : 'asistentes'}. Úsalo solo para la gestión de este evento.`,
     confirmText: 'Descargar CSV',
     cancelText: 'Cancelar',
     variant: 'warning',

@@ -69,14 +69,18 @@ SET `apellido` = CASE
 --    register/login (antes usaban el email crudo mientras newsletter sí
 --    normalizaba, así que "Juan@x.cl" y "juan@x.cl" podían coexistir).
 --
--- ⚠️  EJECUTAR SOLO si el chequeo de colisiones devolvió 0 filas:
---       SELECT LOWER(TRIM(email)), COUNT(*) FROM `User`
---       GROUP BY 1 HAVING COUNT(*) > 1;
---     Si devolvió filas, resolver los duplicados a mano primero. Si se omite este
---     UPDATE, hay que dejar `login` buscando con el email crudo o esos usuarios
---     quedan sin poder entrar.
+-- ⚠️  El BINARY del WHERE es OBLIGATORIO. La colación utf8mb4_unicode_ci es
+--     case-insensitive, así que sin él `email <> LOWER(TRIM(email))` evalúa siempre
+--     a falso y el UPDATE no toca ninguna fila (verificado contra MySQL real).
+--     En la versión de PostgreSQL no hace falta: allí la comparación ya distingue
+--     mayúsculas.
+--
+-- Nota: en MySQL este UPDATE es de consistencia, no de funcionamiento. Como el
+-- índice UNIQUE de email también es case-insensitive, nunca pudieron coexistir
+-- "Juan@x.cl" y "juan@x.cl", y el login encuentra la fila igual. En PostgreSQL sí
+-- era un bug real. Se normaliza en ambos para que los datos queden iguales.
 -- ---------------------------------------------------------------------------
-UPDATE `User` SET `email` = LOWER(TRIM(`email`)) WHERE `email` <> LOWER(TRIM(`email`));
+UPDATE `User` SET `email` = LOWER(TRIM(`email`)) WHERE BINARY `email` <> LOWER(TRIM(`email`));
 
 
 -- ---------------------------------------------------------------------------

@@ -15,5 +15,9 @@ preprod/backend/.env.local
 # Bundle empaquetado — se regenera, no se versiona
 preprod/*.zip
 
+# El lock se genera al instalar en local para probar el bundle de preprod.
+# ACTUALIZACIONES.md indica NO subirlo al servidor: cPanel genera el suyo.
+preprod/backend/package-lock.json
+
 # Permite commitear lo importante (estructura, README, scripts, .htaccess, schema MySQL, seed)
 !preprod/frontend-dist/.htaccess

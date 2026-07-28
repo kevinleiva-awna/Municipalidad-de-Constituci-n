@@ -6,6 +6,20 @@ html, body, #app {
   min-height: 100%;
 }
 
+/* Fondo y color base explícitos.
+   Sin esto el body queda transparente y, en un navegador con el tema oscuro del
+   sistema, se ve el lienzo negro del navegador por detrás. El layout `default` lo
+   tapaba con su propio bg-slate-50, pero el layout `bare` (login y registro) no
+   envuelve nada, así que el texto slate-700 quedaba ilegible sobre negro.
+   La interfaz está diseñada en claro; se fija aquí para no depender del tema del
+   sistema en ninguna vista. */
+html {
+  color-scheme: light;
+}
+body {
+  @apply bg-white text-slate-900;
+}
+
 /* Clases compartidas — mismo espíritu que .sidebar-link en AdminLayout.
    EventoCard y EventoBloqueadoCard tienen que compartir el cascarón para que las
    grillas mixtas (eventos reales + tarjetas con candado) queden alineadas. */
