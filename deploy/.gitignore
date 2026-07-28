@@ -1,0 +1,19 @@
+# No commitear builds ni .env reales del bundle de deploy
+preprod/frontend-dist/assets/
+preprod/frontend-dist/sw.js
+preprod/frontend-dist/workbox-*.js
+preprod/frontend-dist/index.html
+preprod/frontend-dist/registerSW.js
+preprod/frontend-dist/manifest.webmanifest
+preprod/frontend-dist/favicon.svg
+preprod/frontend-dist/icons/
+
+# .env reales nunca
+preprod/backend/.env
+preprod/backend/.env.local
+
+# Bundle empaquetado — se regenera, no se versiona
+preprod/*.zip
+
+# Permite commitear lo importante (estructura, README, scripts, .htaccess, schema MySQL, seed)
+!preprod/frontend-dist/.htaccess

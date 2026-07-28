@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  nombre       String    @db.VarChar(191)
+  email        String    @unique @db.VarChar(191)
+  passwordHash String    @db.VarChar(255)
+  rol          Rol       @default(CIUDADANO)
+  activo       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  eventos      Evento[]  @relation("EventoCreador")
+}
+
+enum Rol {
+  ADMIN
+  FUNCIONARIO
+  CIUDADANO
+}
+
+model Evento {
+  id           Int       @id @default(autoincrement())
+  titulo       String    @db.VarChar(255)
+  descripcion  String?   @db.Text
+  fecha        DateTime
+  fechaFin     DateTime?
+  lugar        String    @db.VarChar(255)
+  artista      String?   @db.VarChar(255)
+  aforo        Int?
+  categoria    String    @db.VarChar(100)
+  tipo         String    @db.VarChar(50)
+  organizador  String?   @db.VarChar(255)
+  valor        Int?
+  imagenUrl    String?   @db.VarChar(500)
+  publicado    Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  creadoPor    User?     @relation("EventoCreador", fields: [creadoPorId], references: [id])
+  creadoPorId  Int?
+}
+
+model Suscriptor {
+  id        Int      @id @default(autoincrement())
+  nombre    String   @db.VarChar(191)
+  email     String   @unique @db.VarChar(191)
+  activo    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}

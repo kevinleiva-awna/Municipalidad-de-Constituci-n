@@ -1,0 +1,138 @@
+name: Deploy a pre-prod (cPanel)
+
+# Se dispara cuando hay push a la rama "preprod" o manualmente desde GitHub UI.
+on:
+  push:
+    branches: [preprod]
+  workflow_dispatch:
+
+# Una sola corrida activa a la vez — si se acumulan pushes, descarta los intermedios.
+concurrency:
+  group: deploy-preprod
+  cancel-in-progress: true
+
+env:
+  FTP_SERVER: ftp.descubreconstitucion.cl
+  FTP_USERNAME: app@descubreconstitucion.cl
+  BACKEND_REMOTE: /apps/cultura-backend/
+  FRONTEND_REMOTE: /public_html/preprod/
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # --- 1. Checkout del código ---
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            frontend/package-lock.json
+
+      # --- 2. Build del frontend con la URL del backend pre-prod ---
+      - name: Install & build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build -- --mode preprod
+
+      # --- 3. Empaquetar el backend pre-prod (schema MySQL, storage local) ---
+      # Copia solo lo que va al server: NO incluir node_modules, NO incluir .env, NO incluir uploads/.
+      - name: Stage backend bundle
+        run: |
+          mkdir -p _deploy/backend
+          cp -r deploy/preprod/backend/src      _deploy/backend/src
+          cp -r deploy/preprod/backend/prisma   _deploy/backend/prisma
+          cp deploy/preprod/backend/app.js      _deploy/backend/app.js
+          cp deploy/preprod/backend/package.json _deploy/backend/package.json
+          # Carpeta tmp con restart.txt timestamped — Passenger lo detecta y reinicia.
+          mkdir -p _deploy/backend/tmp
+          date -u +"restart at %Y-%m-%dT%H:%M:%SZ from commit ${GITHUB_SHA::7}" > _deploy/backend/tmp/restart.txt
+
+      # --- 4. Deploy del frontend por FTP ---
+      # No borra archivos extra del server (PWA assets viejos con hash distinto se sobreescriben por nombre nuevo).
+      - name: Upload frontend via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ env.FTP_SERVER }}
+          username: ${{ env.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: frontend/dist/
+          server-dir: ${{ env.FRONTEND_REMOTE }}
+          protocol: ftps
+          security: loose
+          # Mantener .htaccess que ya está en el server (lo subió el cliente la primera vez).
+          # Si se quiere actualizar el .htaccess, agregarlo a deploy/preprod/frontend-dist/ y al frontend/dist/.
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/node_modules/**
+
+      # --- 5. Deploy del backend por FTP ---
+      # Crítico: dangerous-clean-slate=false para NO borrar uploads/, .env, node_modules/ del server.
+      - name: Upload backend via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ env.FTP_SERVER }}
+          username: ${{ env.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: _deploy/backend/
+          server-dir: ${{ env.BACKEND_REMOTE }}
+          protocol: ftps
+          security: loose
+          dangerous-clean-slate: false
+          # Excluye archivos sensibles del server que NUNCA debemos sobreescribir.
+          exclude: |
+            **/.env
+            **/.env.*
+            **/uploads/**
+            **/node_modules/**
+            **/.git*
+            **/.git*/**
+
+      # --- 6. Anotar resultado ---
+      - name: Resumen
+        if: success()
+        run: |
+          echo "::notice title=Deploy OK::Frontend → ${FRONTEND_REMOTE}, Backend → ${BACKEND_REMOTE}, restart.txt tocado."
+          echo "Próximo paso: en ~5 segundos Passenger reinicia la app."
+          echo "Verificar:"
+          echo "  Backend:  https://api-preprod.descubreconstitucion.cl/api/health"
+          echo "  Frontend: https://preprod.descubreconstitucion.cl"
+
+      - name: Falló el deploy
+        if: failure()
+        run: |
+          echo "::error title=Deploy falló::Revisar los logs del step que falló arriba."
+          echo "Causas frecuentes:"
+          echo "  - FTP_PASSWORD inválido en secrets de GitHub"
+          echo "  - El usuario FTP no tiene permisos en apps/ o public_html/preprod/"
+          echo "  - Build del frontend rompió (revisar mode preprod)"
+
+  # --- Job opcional: notificar si Passenger no reinició OK ---
+  smoke-test:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Passenger restart
+        run: sleep 15
+
+      - name: Health check del backend
+        run: |
+          set -e
+          for i in 1 2 3 4 5; do
+            if curl -fsS https://api-preprod.descubreconstitucion.cl/api/health | grep -q '"ok":true'; then
+              echo "::notice title=Health check OK::Backend respondió {\"ok\":true}"
+              exit 0
+            fi
+            echo "Intento $i/5 falló, esperando 10s…"
+            sleep 10
+          done
+          echo "::error title=Health check falló::Backend no respondió {\"ok\":true} tras 5 intentos."
+          exit 1

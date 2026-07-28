@@ -1,0 +1,34 @@
+{
+  "name": "cultura-constitucion-backend-preprod",
+  "version": "0.1.0-preprod",
+  "description": "API REST Cultura Constitución — bundle pre-prod (MySQL/cPanel)",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "init-db": "prisma migrate deploy && node prisma/seed.js",
+    "prisma:generate": "prisma generate",
+    "prisma:deploy": "prisma migrate deploy",
+    "prisma:seed": "node prisma/seed.js"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.js"
+  },
+  "author": "AWNA Digital",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^4.22.1",
+    "express-async-errors": "^3.1.1",
+    "fast-csv": "^5.0.5",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.1.1",
+    "prisma": "^5.22.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
