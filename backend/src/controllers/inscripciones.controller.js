@@ -1,8 +1,17 @@
 const { format } = require('@fast-csv/format');
 const prisma = require('../utils/prisma');
-const { calcularCupos } = require('../utils/cupos');
 const { sanitizarCsv } = require('../utils/validaciones');
 const { formatearRut } = require('../utils/rut');
+const { cuposDeEvento, parsearSeleccion, etiquetaButaca } = require('../utils/butacas');
+
+// Butacas de una inscripción, tal como las ve el gestor: con el nombre de quien
+// ocupa cada una, que es el dato con el que la Muni llama a confirmar asistencia.
+const BUTACAS_SELECT = {
+  select: {
+    nombre: true,
+    butaca: { select: { id: true, fila: true, numero: true, bloque: true, tipo: true } },
+  },
+};
 
 // Datos del asistente que ve el gestor. Select explícito para no filtrar el
 // passwordHash ni nada que no corresponda.
@@ -17,7 +26,11 @@ const ASISTENTE_SELECT = {
       rut: true, telefono: true, direccion: true, sector: true,
     },
   },
+  butacas: BUTACAS_SELECT,
 };
+
+// Butacas de la inscripción propia del ciudadano. Mismo contenido: son sus datos.
+const MIS_BUTACAS_SELECT = BUTACAS_SELECT;
 
 // Errores de negocio: se lanzan dentro de la transacción y se traducen a HTTP fuera.
 const ERRORES = {
@@ -28,15 +41,52 @@ const ERRORES = {
   ya_inscrito: [409, 'Ya estás inscrito en este evento'],
   no_inscrito: [409, 'No estás inscrito en este evento'],
   CUPOS_AGOTADOS: [409, 'Los cupos de este evento se agotaron'],
+  BUTACAS_REQUERIDAS: [400, 'Para este evento tienes que elegir tus butacas'],
+  BUTACAS_NO_APLICAN: [400, 'Este evento no tiene butacas numeradas'],
+  BUTACA_INVALIDA: [400, 'Alguna de las butacas elegidas no existe en esta sala'],
+  BUTACA_OCUPADA: [409, 'Alguna de las butacas que elegiste ya fue tomada'],
 };
 
-function errorNegocio(codigo) {
-  return Object.assign(new Error(codigo), { codigoNegocio: codigo });
+// `mensaje` permite detallar el error sin inventar un código nuevo por caso: la
+// selección de butacas necesita decir CUÁL butaca falló, no solo que algo falló.
+function errorNegocio(codigo, mensaje) {
+  return Object.assign(new Error(codigo), { codigoNegocio: codigo, mensaje });
 }
 
 function responderErrorNegocio(res, err) {
   const [status, mensaje] = ERRORES[err.codigoNegocio];
-  return res.status(status).json({ error: mensaje, codigo: err.codigoNegocio });
+  return res.status(status).json({ error: err.mensaje || mensaje, codigo: err.codigoNegocio });
+}
+
+// Aplana las butacas de una inscripción a la forma que consume el frontend.
+function butacasPlanas(inscripcion) {
+  if (!inscripcion?.butacas?.length) return [];
+  return inscripcion.butacas
+    .map((r) => ({
+      id: r.butaca.id,
+      etiqueta: etiquetaButaca(r.butaca),
+      fila: r.butaca.fila,
+      numero: r.butaca.numero,
+      tipo: r.butaca.tipo,
+      nombre: r.nombre,
+    }))
+    .sort((a, b) => a.fila.localeCompare(b.fila) || a.numero - b.numero);
+}
+
+// Cupos actuales de un evento, contando butacas cuando corresponde. Se usa fuera de
+// la transacción, para las respuestas de lectura.
+async function cuposActuales(evento) {
+  if (evento.requiereButaca) {
+    const [butacasOcupadas, butacasActivas] = await Promise.all([
+      prisma.inscripcionButaca.count({ where: { eventoId: evento.id } }),
+      prisma.butaca.count({ where: { recintoId: evento.recintoId, activa: true } }),
+    ]);
+    return cuposDeEvento(evento, { butacasOcupadas, butacasActivas });
+  }
+  const inscripciones = await prisma.inscripcion.count({
+    where: { eventoId: evento.id, estado: 'CONFIRMADA' },
+  });
+  return cuposDeEvento(evento, { inscripciones });
 }
 
 function parseId(valor) {
@@ -89,6 +139,78 @@ async function inscribirse(req, res) {
       });
       if (previa && previa.estado === 'CONFIRMADA') throw errorNegocio('ya_inscrito');
 
+      // --- Camino con butacas numeradas (teatro) ---
+      //
+      // El lock de arriba ya serializó a todos los que se inscriben a ESTE evento,
+      // así que las verificaciones de disponibilidad de acá no pueden competir entre
+      // sí. El unique (eventoId, butacaId) queda igual como red de seguridad.
+      if (evento.requiereButaca) {
+        const { error, seleccion } = parsearSeleccion(req.body?.butacas, evento.maxButacas);
+        if (error) throw errorNegocio('BUTACAS_REQUERIDAS', error);
+
+        const ids = seleccion.map((s) => s.butacaId);
+
+        // Tienen que ser butacas de la sala de ESTE evento y estar activas. Sin este
+        // filtro por recintoId, un id de otra sala pasaría el unique y quedaría una
+        // reserva sobre una butaca que no existe en el teatro.
+        const butacas = await tx.butaca.findMany({
+          where: { id: { in: ids }, recintoId: evento.recintoId, activa: true },
+          select: { id: true, fila: true, numero: true },
+        });
+        if (butacas.length !== seleccion.length) throw errorNegocio('BUTACA_INVALIDA');
+
+        const tomadas = await tx.inscripcionButaca.findMany({
+          where: { eventoId, butacaId: { in: ids } },
+          select: { butaca: { select: { fila: true, numero: true } } },
+        });
+        if (tomadas.length) {
+          const etiquetas = tomadas.map((t) => etiquetaButaca(t.butaca)).join(', ');
+          throw errorNegocio(
+            'BUTACA_OCUPADA',
+            `Alguien tomó ${tomadas.length === 1 ? 'la butaca' : 'las butacas'} ${etiquetas} `
+            + 'mientras elegías. Vuelve a elegir.',
+          );
+        }
+
+        const inscripcion = previa
+          ? await tx.inscripcion.update({
+            where: { id: previa.id },
+            data: { estado: 'CONFIRMADA', canceladaEn: null },
+          })
+          : await tx.inscripcion.create({ data: { eventoId, usuarioId } });
+
+        // Defensivo: anular ya borra las butacas, pero si quedara alguna fila de un
+        // intento previo, dos reservas de la misma inscripción se sumarían al aforo.
+        await tx.inscripcionButaca.deleteMany({ where: { inscripcionId: inscripcion.id } });
+
+        await tx.inscripcionButaca.createMany({
+          data: seleccion.map((s) => ({
+            inscripcionId: inscripcion.id,
+            butacaId: s.butacaId,
+            eventoId,
+            nombre: s.nombre,
+          })),
+        });
+
+        const [butacasOcupadas, butacasActivas] = await Promise.all([
+          tx.inscripcionButaca.count({ where: { eventoId } }),
+          tx.butaca.count({ where: { recintoId: evento.recintoId, activa: true } }),
+        ]);
+
+        return {
+          inscripcion,
+          evento,
+          cupos: cuposDeEvento(evento, { butacasOcupadas, butacasActivas }),
+          butacas: seleccion.map((s) => {
+            const b = butacas.find((x) => x.id === s.butacaId);
+            return { id: b.id, etiqueta: etiquetaButaca(b), nombre: s.nombre };
+          }),
+        };
+      }
+
+      // --- Camino sin butacas: aforo simple, como siempre ---
+      if (req.body?.butacas !== undefined) throw errorNegocio('BUTACAS_NO_APLICAN');
+
       const inscritos = await tx.inscripcion.count({
         where: { eventoId, estado: 'CONFIRMADA' },
       });
@@ -106,18 +228,32 @@ async function inscribirse(req, res) {
         })
         : await tx.inscripcion.create({ data: { eventoId, usuarioId } });
 
-      return { inscripcion, aforo: evento.aforo, inscritos: inscritos + 1 };
+      return {
+        inscripcion,
+        evento,
+        cupos: cuposDeEvento(evento, { inscripciones: inscritos + 1 }),
+        butacas: [],
+      };
     }, { timeout: 10000 });
 
     return res.status(201).json({
       inscripcion: resultado.inscripcion,
-      cupos: calcularCupos(resultado.aforo, resultado.inscritos),
+      cupos: resultado.cupos,
+      butacas: resultado.butacas,
     });
   } catch (err) {
     if (err.codigoNegocio) return responderErrorNegocio(res, err);
     // Red de seguridad ante carrera: dos POST simultáneos del mismo usuario pasan
-    // ambos el pre-chequeo y el segundo choca con el unique compuesto.
+    // ambos el pre-chequeo y el segundo choca con un unique compuesto. Puede ser el
+    // de la inscripción (eventoId, usuarioId) o el de la butaca (eventoId, butacaId).
     if (err.code === 'P2002') {
+      const campos = String(err.meta?.target || '');
+      if (campos.includes('butaca')) {
+        return res.status(409).json({
+          error: 'Alguien tomó una de tus butacas mientras confirmabas. Vuelve a elegir.',
+          codigo: 'BUTACA_OCUPADA',
+        });
+      }
       return res.status(409).json({ error: 'Ya estás inscrito en este evento', codigo: 'ya_inscrito' });
     }
     throw err;
@@ -143,20 +279,47 @@ async function anular(req, res) {
         data: { estado: 'CANCELADA', canceladaEn: new Date() },
       });
 
+      // Las butacas SÍ se borran, a diferencia de la inscripción. El unique
+      // (eventoId, butacaId) no distingue estado, así que dejarlas mantendría la
+      // butaca bloqueada para el resto de los vecinos y el aforo lleno de fantasmas.
+      // La auditoría de la cancelación queda en `canceladaEn`.
+      const butacasLiberadas = await tx.inscripcionButaca.deleteMany({
+        where: { inscripcionId: previa.id },
+      });
+
       const evento = await tx.evento.findUnique({
         where: { id: eventoId },
-        select: { aforo: true },
+        select: { id: true, aforo: true, requiereButaca: true, recintoId: true },
       });
+
+      if (evento?.requiereButaca) {
+        const [butacasOcupadas, butacasActivas] = await Promise.all([
+          tx.inscripcionButaca.count({ where: { eventoId } }),
+          tx.butaca.count({ where: { recintoId: evento.recintoId, activa: true } }),
+        ]);
+        return {
+          cupos: cuposDeEvento(evento, { butacasOcupadas, butacasActivas }),
+          butacasLiberadas: butacasLiberadas.count,
+        };
+      }
+
       const inscritos = await tx.inscripcion.count({
         where: { eventoId, estado: 'CONFIRMADA' },
       });
 
-      return { aforo: evento?.aforo ?? null, inscritos };
+      return {
+        cupos: cuposDeEvento(
+          evento || { aforo: null, requiereButaca: false },
+          { inscripciones: inscritos },
+        ),
+        butacasLiberadas: butacasLiberadas.count,
+      };
     });
 
     return res.json({
       anulada: true,
-      cupos: calcularCupos(resultado.aforo, resultado.inscritos),
+      cupos: resultado.cupos,
+      butacasLiberadas: resultado.butacasLiberadas,
     });
   } catch (err) {
     if (err.codigoNegocio) return responderErrorNegocio(res, err);
@@ -172,23 +335,27 @@ async function estadoInscripcion(req, res) {
 
   const evento = await prisma.evento.findUnique({
     where: { id: eventoId },
-    select: { aforo: true },
+    select: { id: true, aforo: true, requiereButaca: true, recintoId: true, maxButacas: true },
   });
   if (!evento) return res.status(404).json({ error: 'Evento no encontrado' });
 
-  const [inscritos, mia] = await Promise.all([
-    prisma.inscripcion.count({ where: { eventoId, estado: 'CONFIRMADA' } }),
+  const [cupos, mia] = await Promise.all([
+    cuposActuales(evento),
     prisma.inscripcion.findUnique({
       where: { eventoId_usuarioId: { eventoId, usuarioId: req.user.id } },
-      select: { id: true, estado: true, createdAt: true },
+      select: {
+        id: true, estado: true, createdAt: true, butacas: MIS_BUTACAS_SELECT,
+      },
     }),
   ]);
 
   const confirmada = mia && mia.estado === 'CONFIRMADA' ? mia : null;
   return res.json({
     inscrito: !!confirmada,
-    miInscripcion: confirmada,
-    cupos: calcularCupos(evento.aforo, inscritos),
+    miInscripcion: confirmada && { ...confirmada, butacas: butacasPlanas(confirmada) },
+    cupos,
+    requiereButaca: evento.requiereButaca,
+    maxButacas: evento.maxButacas,
   });
 }
 
@@ -209,7 +376,12 @@ async function misInscripciones(req, res) {
     prisma.inscripcion.count({ where }),
     prisma.inscripcion.findMany({
       where,
-      select: { id: true, createdAt: true, evento: true },
+      select: {
+        id: true,
+        createdAt: true,
+        evento: { include: { recinto: { select: { id: true, nombre: true, slug: true } } } },
+        butacas: MIS_BUTACAS_SELECT,
+      },
       // Las próximas de más cercana a más lejana; las pasadas de más reciente a
       // más antigua, que es el orden en que se quieren revisar.
       orderBy: { evento: { fecha: filtro === 'pasadas' ? 'desc' : 'asc' } },
@@ -219,7 +391,13 @@ async function misInscripciones(req, res) {
   ]);
 
   res.setHeader('X-Total-Count', total);
-  return res.json({ items, total, page, limit, estado: filtro });
+  return res.json({
+    items: items.map((i) => ({ ...i, butacas: butacasPlanas(i) })),
+    total,
+    page,
+    limit,
+    estado: filtro,
+  });
 }
 
 async function listarAsistentes(req, res) {
@@ -228,7 +406,11 @@ async function listarAsistentes(req, res) {
 
   const evento = await prisma.evento.findUnique({
     where: { id: eventoId },
-    select: { id: true, titulo: true, fecha: true, aforo: true, creadoPorId: true },
+    select: {
+      id: true, titulo: true, fecha: true, aforo: true, creadoPorId: true,
+      requiereButaca: true, recintoId: true, maxButacas: true,
+      recinto: { select: { id: true, nombre: true, slug: true } },
+    },
   });
   if (!evento) return res.status(404).json({ error: 'Evento no encontrado' });
 
@@ -257,9 +439,9 @@ async function listarAsistentes(req, res) {
     };
   }
 
-  const [total, confirmados, items] = await Promise.all([
+  const [total, cupos, items] = await Promise.all([
     prisma.inscripcion.count({ where }),
-    prisma.inscripcion.count({ where: { eventoId, estado: 'CONFIRMADA' } }),
+    cuposActuales(evento),
     prisma.inscripcion.findMany({
       where,
       select: ASISTENTE_SELECT,
@@ -272,11 +454,16 @@ async function listarAsistentes(req, res) {
   res.setHeader('X-Total-Count', total);
   return res.json({
     evento,
-    items,
+    // `personas` es la cifra que la Muni necesita para el llamado telefónico: en un
+    // evento con butacas un grupo familiar es UNA inscripción y varias personas.
+    items: items.map((i) => {
+      const butacas = butacasPlanas(i);
+      return { ...i, butacas, personas: butacas.length || 1 };
+    }),
     total,
     page,
     limit,
-    cupos: calcularCupos(evento.aforo, confirmados),
+    cupos,
   });
 }
 
@@ -286,7 +473,7 @@ async function exportarAsistentes(req, res) {
 
   const evento = await prisma.evento.findUnique({
     where: { id: eventoId },
-    select: { id: true, titulo: true, creadoPorId: true },
+    select: { id: true, titulo: true, creadoPorId: true, requiereButaca: true },
   });
   if (!evento) return res.status(404).json({ error: 'Evento no encontrado' });
 
@@ -312,6 +499,8 @@ async function exportarAsistentes(req, res) {
 
   for (const i of inscripciones) {
     const u = i.usuario;
+    const butacas = butacasPlanas(i);
+
     csv.write({
       id: i.id,
       evento_id: eventoId,
@@ -325,6 +514,13 @@ async function exportarAsistentes(req, res) {
       telefono: sanitizarCsv(u.telefono || ''),
       direccion: sanitizarCsv(u.direccion || ''),
       sector: sanitizarCsv(u.sector || ''),
+      // Una butaca = una persona. En los eventos sin butacas numeradas el titular
+      // cuenta como 1, para que la columna se pueda sumar en Excel sin excepciones.
+      personas: butacas.length || 1,
+      butacas: butacas.map((b) => b.etiqueta).join(' '),
+      // Quién se sienta en cada butaca: el titular en la suya, sus acompañantes en
+      // las demás. Es la lista con la que la Muni llama a confirmar asistencia.
+      asistentes: sanitizarCsv(butacas.map((b) => `${b.etiqueta}: ${b.nombre}`).join(' | ')),
       fecha_inscripcion: i.createdAt.toISOString(),
     });
   }

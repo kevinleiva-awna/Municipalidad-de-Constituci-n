@@ -6,13 +6,19 @@
 //   - 2 eventos ya pasados del mes en curso
 //   - 3 eventos futuros del mes en curso  -> lo que ve el ANÓNIMO
 //   - 6 eventos en los 3 meses siguientes -> lo que queda BLOQUEADO
+//   - 2 exclusivos del pase cultural con butacas numeradas del teatro
 //   - 1 borrador (publicado: false)       -> no debe verlo nadie que no sea gestor
 //
 // Incluye un evento con aforo 2 y dos inscripciones para poder probar
 // "Cupos agotados" sin tener que armar datos a mano.
+//
+// Uno de los exclusivos cae en el MES EN CURSO a propósito: por fecha sería visible
+// para un anónimo, y `soloInscritos` lo esconde igual. Es el caso que distingue los
+// dos candados de la cartelera.
 
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
+const { RECINTO_TEATRO, catalogoTeatro } = require('../src/utils/teatro');
 
 const prisma = new PrismaClient();
 
@@ -178,6 +184,33 @@ const EVENTOS = [
     organizador: 'Municipalidad de Constitución', valor: 0,
   },
 
+  // --- Exclusivos del pase cultural, con butacas numeradas del teatro ---
+  //
+  // Uno en el mes en curso a propósito: es el caso que distingue los dos candados.
+  // Por fecha sería visible para un anónimo; `soloInscritos` lo esconde igual.
+  {
+    titulo: 'Gala lírica — exclusivo pase cultural',
+    descripcion: 'Función gratuita para vecinos inscritos en el pase cultural. '
+      + 'Elige tus butacas e indica quién ocupa cada una.',
+    fecha: enMes(0, diaDelMesActual(26), 20, 0),
+    lugar: 'Teatro Municipal de Constitución',
+    artista: 'Ensamble Lírico del Maule',
+    categoria: 'Música', tipo: 'gratuito',
+    organizador: 'Dirección de Cultura', valor: 0,
+    recintoSlug: 'teatro-municipal',
+    soloInscritos: true, requiereButaca: true, maxButacas: 4,
+  },
+  {
+    titulo: 'Ciclo de cine familiar en el teatro',
+    descripcion: 'Cuatro funciones gratuitas con butaca asignada, solo para vecinos inscritos.',
+    fecha: enMes(1, 15, 19, 0),
+    lugar: 'Teatro Municipal de Constitución',
+    categoria: 'Cine', tipo: 'gratuito',
+    organizador: 'Dirección de Cultura', valor: 0,
+    recintoSlug: 'teatro-municipal',
+    soloInscritos: true, requiereButaca: true, maxButacas: 6,
+  },
+
   // --- Borrador: no debe verlo nadie que no sea ADMIN/FUNCIONARIO ---
   {
     titulo: 'BORRADOR — Gala aniversario de la comuna',
@@ -188,6 +221,25 @@ const EVENTOS = [
     categoria: 'Música', tipo: 'pago',
     organizador: 'Dirección de Cultura', valor: 8000,
     publicado: false,
+  },
+];
+
+// Los edificios culturales. `tieneButacas` solo en el teatro: es el único con platea
+// numerada. Yerko menciona cuatro edificios; el cuarto está pendiente de que la Muni
+// lo confirme, así que no se inventa (ver README).
+const RECINTOS = [
+  RECINTO_TEATRO,
+  {
+    nombre: 'Casa de la Cultura',
+    slug: 'casa-de-la-cultura',
+    direccion: "O'Higgins 450, Constitución",
+    tieneButacas: false,
+  },
+  {
+    nombre: 'Biblioteca Pública',
+    slug: 'biblioteca-publica',
+    direccion: null,
+    tieneButacas: false,
   },
 ];
 
@@ -256,12 +308,46 @@ async function main() {
 
   const admin = await prisma.user.findUnique({ where: { email: 'admin@constitucion.cl' } });
 
+  // Recintos y butacas. La migración ya los inserta, así que acá es idempotente: el
+  // upsert por slug cubre tanto una BD migrada como una recién creada con `db push`.
+  const recintosPorSlug = new Map();
+  for (const r of RECINTOS) {
+    const recinto = await prisma.recinto.upsert({
+      where: { slug: r.slug },
+      update: {},
+      create: r,
+    });
+    recintosPorSlug.set(r.slug, recinto);
+  }
+  console.log(`  recintos: ${RECINTOS.length}`);
+
+  const teatro = recintosPorSlug.get(RECINTO_TEATRO.slug);
+  const butacasExistentes = await prisma.butaca.count({ where: { recintoId: teatro.id } });
+  if (butacasExistentes > 0) {
+    console.log(`  butacas: omitido, el teatro ya tiene ${butacasExistentes}.`);
+  } else {
+    const catalogo = catalogoTeatro();
+    await prisma.butaca.createMany({
+      data: catalogo.map((b) => ({ ...b, recintoId: teatro.id })),
+    });
+    console.log(`  butacas creadas: ${catalogo.length} en "${teatro.nombre}"`);
+  }
+
   const eventosExistentes = await prisma.evento.count();
   if (eventosExistentes > 0) {
     console.log(`  eventos: omitido, la BD ya tiene ${eventosExistentes}.`);
   } else {
     for (const e of EVENTOS) {
-      await prisma.evento.create({ data: { publicado: true, ...e, creadoPorId: admin.id } });
+      // `recintoSlug` es azúcar del seed, no una columna: se traduce a recintoId.
+      const { recintoSlug, ...datos } = e;
+      await prisma.evento.create({
+        data: {
+          publicado: true,
+          ...datos,
+          creadoPorId: admin.id,
+          ...(recintoSlug ? { recintoId: recintosPorSlug.get(recintoSlug).id } : {}),
+        },
+      });
     }
     console.log(`  eventos creados: ${EVENTOS.length}`);
   }
@@ -289,6 +375,40 @@ async function main() {
       });
     }
     console.log(`  inscripciones: ${inscritos.length} en "${taller.titulo}" (aforo ${taller.aforo} -> agotado)`);
+  }
+
+  // Un grupo familiar con butacas tomadas en la gala, para que el mapa no se vea
+  // vacío al probar y para tener un caso de "OCUPADA" que no es del usuario logueado.
+  const gala = await prisma.evento.findFirst({ where: { requiereButaca: true }, orderBy: { fecha: 'asc' } });
+  if (gala) {
+    const vecina = await prisma.user.findUnique({ where: { email: 'vecina@constitucion.cl' } });
+    const yaTiene = await prisma.inscripcionButaca.count({ where: { eventoId: gala.id } });
+
+    if (yaTiene === 0) {
+      const elegidas = await prisma.butaca.findMany({
+        where: { recintoId: gala.recintoId, fila: 'H', numero: { in: [14, 13, 12] } },
+        select: { id: true, fila: true, numero: true },
+      });
+
+      const inscripcion = await prisma.inscripcion.upsert({
+        where: { eventoId_usuarioId: { eventoId: gala.id, usuarioId: vecina.id } },
+        update: { estado: 'CONFIRMADA', canceladaEn: null },
+        create: { eventoId: gala.id, usuarioId: vecina.id },
+      });
+
+      const nombres = ['Vecina Pérez Soto', 'Rodrigo Pérez Soto', 'Emilia Pérez Soto'];
+      await prisma.inscripcionButaca.createMany({
+        data: elegidas.map((b, i) => ({
+          inscripcionId: inscripcion.id,
+          butacaId: b.id,
+          eventoId: gala.id,
+          nombre: nombres[i],
+        })),
+      });
+
+      const etiquetas = elegidas.map((b) => `${b.fila}${b.numero}`).join(', ');
+      console.log(`  butacas reservadas: ${etiquetas} en "${gala.titulo}" (3 personas)`);
+    }
   }
 
   console.log(`Seed listo. Password de los usuarios demo: ${PASSWORD_DEMO}`);

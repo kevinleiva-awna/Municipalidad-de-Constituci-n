@@ -9,6 +9,7 @@ const {
 const {
   inscribirse, anular, estadoInscripcion, listarAsistentes, exportarAsistentes,
 } = require('../controllers/inscripciones.controller');
+const { mapaButacas } = require('../controllers/butacas.controller');
 
 const router = express.Router();
 
@@ -22,6 +23,11 @@ router.get('/', authOpcional, listar);
 router.get('/:id/inscripcion', authMiddleware, estadoInscripcion);
 router.post('/:id/inscripcion', authMiddleware, inscribirse);
 router.delete('/:id/inscripcion', authMiddleware, anular);
+
+// Mapa de butacas. authMiddleware y NO authOpcional: la selección de butacas del
+// teatro es parte del pase cultural, así que un anónimo no puede ni verla ni
+// sondear qué queda libre. La respuesta nunca dice quién ocupa cada butaca.
+router.get('/:id/butacas', authMiddleware, mapaButacas);
 
 // --- Asistentes (gestores) ---
 // Van bajo /api/eventos y no bajo /api/admin porque admin.routes.js tiene un
