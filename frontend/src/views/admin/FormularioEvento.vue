@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { useEventos } from '../../composables/useEventos'
@@ -8,7 +8,7 @@ const props = defineProps({ id: { type: String, default: null } })
 const router = useRouter()
 const route = useRoute()
 const toast = useToast()
-const { obtener, crear, actualizar } = useEventos()
+const { obtener, crear, actualizar, recintos: obtenerRecintos } = useEventos()
 
 const esEdicion = computed(() => !!props.id)
 const esDuplicado = computed(() => !props.id && !!route.query.from)
@@ -17,6 +17,7 @@ const cargando = ref(false)
 const imagen = ref(null)
 const imagenPreview = ref(null)
 const duplicadoDe = ref(null)
+const recintos = ref([])
 
 const form = ref({
   titulo: '',
@@ -31,6 +32,29 @@ const form = ref({
   organizador: '',
   valor: '',
   publicado: true,
+  // '' = sin recinto (eventos al aire libre: Costanera, Plaza de Armas).
+  recintoId: '',
+  soloInscritos: false,
+  requiereButaca: false,
+  maxButacas: 4,
+})
+
+const recintoElegido = computed(() => recintos.value.find(
+  (r) => String(r.id) === String(form.value.recintoId),
+) || null)
+
+// Solo se puede pedir selección de butacas en un recinto que las tenga. El backend
+// lo valida igual; acá se esconde la casilla para no ofrecer algo que va a fallar.
+const puedeExigirButacas = computed(() => Boolean(recintoElegido.value?.tieneButacas))
+
+// `lugar` sigue siendo la columna que muestran las tarjetas y el filtro público, así
+// que al elegir recinto se sincroniza y el campo se bloquea. Si quedaran editables por
+// separado, el evento aparecería en el filtro de una sala con las butacas de otra.
+watch(recintoElegido, (recinto) => {
+  if (recinto) {
+    form.value.lugar = recinto.nombre
+    if (!recinto.tieneButacas) form.value.requiereButaca = false
+  }
 })
 
 function toDatetimeLocal(iso) {
@@ -65,6 +89,10 @@ async function cargar() {
       organizador: ev.organizador || '',
       valor: ev.valor ?? '',
       publicado: esDuplicado.value ? false : ev.publicado,
+      recintoId: ev.recintoId ?? '',
+      soloInscritos: Boolean(ev.soloInscritos),
+      requiereButaca: Boolean(ev.requiereButaca),
+      maxButacas: ev.maxButacas ?? 4,
     }
     // En edición mostramos la imagen actual; en duplicado dejamos vacío para que re-suban
     if (ev.imagenUrl && esEdicion.value) imagenPreview.value = ev.imagenUrl
@@ -96,6 +124,18 @@ async function submit() {
     if (payload.fecha)    payload.fecha    = new Date(payload.fecha).toISOString()
     if (payload.fechaFin) payload.fechaFin = new Date(payload.fechaFin).toISOString()
 
+    // Sin recinto con butacas no se puede exigir selección, y dejar `requiereButaca`
+    // en true tras cambiar de sala haría fallar el guardado con un 400 que el
+    // funcionario no sabría interpretar.
+    if (!puedeExigirButacas.value) payload.requiereButaca = false
+
+    // `toFormData` descarta los strings vacíos, así que un recinto vacío no viaja y
+    // el backend lo interpreta como "no tocar". Para poder DESLIGAR un evento de su
+    // recinto hay que mandar explícitamente 0, que parseIntOrNull convierte a null.
+    if (payload.recintoId === '' || payload.recintoId === null) {
+      payload.recintoId = esEdicion.value ? 0 : ''
+    }
+
     if (esEdicion.value) {
       await actualizar(props.id, payload, imagen.value)
       toast.success('Evento actualizado')
@@ -111,7 +151,18 @@ async function submit() {
   }
 }
 
-onMounted(cargar)
+onMounted(async () => {
+  // Los recintos primero: `cargar()` setea `form.recintoId` y el watch que sincroniza
+  // `lugar` necesita poder resolver el recinto en la lista.
+  try {
+    recintos.value = await obtenerRecintos()
+  } catch {
+    // No es fatal: sin la lista, el formulario sigue funcionando con lugar de texto
+    // libre, que es como funcionaba antes de que existieran los recintos.
+    recintos.value = []
+  }
+  await cargar()
+})
 </script>
 
 <template>
@@ -182,8 +233,85 @@ onMounted(cargar)
         </div>
 
         <label class="block">
+          <span class="text-sm font-medium text-slate-700 mb-1.5 block">Recinto cultural</span>
+          <select v-model="form.recintoId" class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition">
+            <option value="">Otro lugar (al aire libre, texto libre)</option>
+            <option v-for="r in recintos" :key="r.id" :value="r.id">
+              {{ r.nombre }}{{ r.tieneButacas ? ' — con butacas numeradas' : '' }}
+            </option>
+          </select>
+          <span class="text-xs text-slate-400 mt-1.5 block">
+            Elige un recinto para poder pedir selección de butacas. Para la Costanera o
+            la Plaza de Armas, deja "Otro lugar".
+          </span>
+        </label>
+
+        <label class="block">
           <span class="text-sm font-medium text-slate-700 mb-1.5 block">Lugar <span class="text-red-500">*</span></span>
-          <input v-model="form.lugar" required placeholder="Teatro Municipal, Biblioteca…" class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition" />
+          <input
+            v-model="form.lugar"
+            required
+            :disabled="!!recintoElegido"
+            placeholder="Costanera, Plaza de Armas…"
+            class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition disabled:bg-slate-50 disabled:text-slate-500"
+          />
+          <span v-if="recintoElegido" class="text-xs text-slate-400 mt-1.5 block">
+            Lo define el recinto elegido.
+          </span>
+        </label>
+      </div>
+
+      <!-- Pase cultural -->
+      <div class="pt-6 border-t border-slate-100 space-y-4">
+        <div>
+          <h2 class="font-bold text-slate-900">Pase cultural</h2>
+          <p class="text-sm text-slate-500 mt-0.5">
+            Controla quién ve el evento y si hay que elegir butaca para inscribirse.
+          </p>
+        </div>
+
+        <label class="flex items-start gap-3 cursor-pointer">
+          <input v-model="form.soloInscritos" type="checkbox" class="w-5 h-5 mt-0.5 rounded accent-brand cursor-pointer" />
+          <div>
+            <p class="text-sm font-medium text-slate-900">Exclusivo para vecinos inscritos</p>
+            <p class="text-xs text-slate-500">
+              No aparece en la cartelera pública ni con un enlace directo: solo lo ven
+              los vecinos con cuenta, sin importar la fecha.
+            </p>
+          </div>
+        </label>
+
+        <label
+          class="flex items-start gap-3"
+          :class="puedeExigirButacas ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'"
+        >
+          <input
+            v-model="form.requiereButaca"
+            type="checkbox"
+            :disabled="!puedeExigirButacas"
+            class="w-5 h-5 mt-0.5 rounded accent-brand cursor-pointer disabled:cursor-not-allowed"
+          />
+          <div>
+            <p class="text-sm font-medium text-slate-900">Con selección de butacas</p>
+            <p class="text-xs text-slate-500">
+              <template v-if="puedeExigirButacas">
+                El vecino elige butaca en el plano de {{ recintoElegido.nombre }} e indica
+                quién ocupa cada una. El aforo pasa a ser el de la sala.
+              </template>
+              <template v-else>
+                Requiere un recinto con butacas numeradas. Hoy solo el Teatro Municipal
+                tiene plano cargado.
+              </template>
+            </p>
+          </div>
+        </label>
+
+        <label v-if="form.requiereButaca && puedeExigirButacas" class="block">
+          <span class="text-sm font-medium text-slate-700 mb-1.5 block">Máximo de butacas por vecino</span>
+          <input v-model="form.maxButacas" type="number" min="1" max="20" class="w-full md:w-40 rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition" />
+          <span class="text-xs text-slate-400 mt-1.5 block">
+            Una butaca por persona, así que esto es el tamaño máximo del grupo familiar.
+          </span>
         </label>
       </div>
 
@@ -213,7 +341,10 @@ onMounted(cargar)
           </label>
           <label class="block">
             <span class="text-sm font-medium text-slate-700 mb-1.5 block">Aforo</span>
-            <input v-model="form.aforo" type="number" min="0" placeholder="N° personas" class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition" />
+            <input v-model="form.aforo" type="number" min="0" :disabled="form.requiereButaca" placeholder="N° personas" class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition disabled:bg-slate-50 disabled:text-slate-500" />
+            <span v-if="form.requiereButaca" class="text-xs text-slate-400 mt-1.5 block">
+              Lo define la sala: son las butacas activas del recinto.
+            </span>
           </label>
         </div>
 

@@ -66,6 +66,19 @@ export function useEventos() {
     return data
   }
 
+  // Mapa de butacas de un evento. Exige sesión: el backend responde 401 al anónimo.
+  // Nunca trae los nombres de quienes ocupan las butacas, solo su estado.
+  async function butacas(id) {
+    const { data } = await axios.get(`/eventos/${id}/butacas`)
+    return data
+  }
+
+  // Recintos culturales. Público, alimenta el <select> del formulario de eventos.
+  async function recintos() {
+    const { data } = await axios.get('/opciones/recintos')
+    return data.recintos || []
+  }
+
   async function descargarCSV() {
     const response = await axios.get('/admin/eventos/exportar', { responseType: 'blob' })
     const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8' })
@@ -80,5 +93,5 @@ export function useEventos() {
     URL.revokeObjectURL(url)
   }
 
-  return { listar, obtener, crear, actualizar, eliminar, descargarCSV }
+  return { listar, obtener, crear, actualizar, eliminar, descargarCSV, butacas, recintos }
 }

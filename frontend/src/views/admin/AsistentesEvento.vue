@@ -28,6 +28,12 @@ const error = ref('')
 
 const totalPaginas = computed(() => Math.max(1, Math.ceil(total.value / limit.value)))
 
+const conButacas = computed(() => Boolean(evento.value?.requiereButaca))
+
+// Personas ≠ inscripciones en el teatro: un grupo familiar es UNA inscripción y
+// varias butacas. Es la cifra que la Muni necesita para saber cuánta gente llega.
+const totalPersonas = computed(() => items.value.reduce((acc, i) => acc + (i.personas || 1), 0))
+
 let timer
 watch(busqueda, () => {
   clearTimeout(timer)
@@ -65,10 +71,17 @@ async function exportar() {
 
   // El archivo lleva RUT y contacto de los vecinos: es dato personal (Ley 19.628).
   // Vale la fricción de una confirmación explícita antes de que salga del sistema.
-  const n = cupos.value?.inscritos ?? total.value
+  const n = conButacas.value ? total.value : (cupos.value?.inscritos ?? total.value)
   const ok = await confirm({
     title: 'Exportar datos personales',
-    message: `El archivo incluye nombre, apellido, RUT y contacto de ${n} ${n === 1 ? 'asistente' : 'asistentes'}. Úsalo solo para la gestión de este evento.`,
+    message: `El archivo incluye nombre, apellido, RUT y contacto de ${n} `
+      + `${n === 1 ? 'inscripción' : 'inscripciones'}`
+      // En el teatro el CSV lleva además el nombre de cada acompañante, que son
+      // personas que nunca crearon una cuenta: conviene decirlo antes de exportar.
+      + (conButacas.value
+        ? `, más el nombre de cada acompañante y su butaca (${totalPersonas.value} personas en total)`
+        : '')
+      + '. Úsalo solo para la gestión de este evento.',
     confirmText: 'Descargar CSV',
     cancelText: 'Cancelar',
     variant: 'warning',
@@ -157,17 +170,32 @@ onMounted(cargar)
 
     <template v-else>
       <!-- Resumen -->
-      <div class="grid grid-cols-3 gap-4">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div class="rounded-2xl p-4 border bg-slate-50 text-slate-700 border-slate-200">
-          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">Inscritos</p>
+          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+            {{ conButacas ? 'Butacas ocupadas' : 'Inscritos' }}
+          </p>
           <p class="text-3xl font-bold mt-1">{{ cupos?.inscritos ?? '—' }}</p>
         </div>
+        <!-- En el teatro las dos cifras se separan: la Muni llama por inscripción
+             (un teléfono por grupo) pero prepara la sala por personas. -->
+        <div v-if="conButacas" class="rounded-2xl p-4 border bg-white text-slate-700 border-slate-200">
+          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">Personas / grupos</p>
+          <p class="text-3xl font-bold mt-1">
+            {{ totalPersonas }}
+            <span class="text-base font-semibold text-slate-400">/ {{ total }}</span>
+          </p>
+        </div>
         <div class="rounded-2xl p-4 border bg-brand-50 text-brand-700 border-brand-100">
-          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">Aforo</p>
+          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+            {{ conButacas ? 'Butacas de la sala' : 'Aforo' }}
+          </p>
           <p class="text-3xl font-bold mt-1">{{ cupos?.aforo ?? 'Sin límite' }}</p>
         </div>
         <div class="rounded-2xl p-4 border bg-emerald-50 text-emerald-700 border-emerald-100">
-          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">Cupos disponibles</p>
+          <p class="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+            {{ conButacas ? 'Butacas libres' : 'Cupos disponibles' }}
+          </p>
           <p class="text-3xl font-bold mt-1">
             {{ cupos?.disponibles === null ? '∞' : (cupos?.disponibles ?? '—') }}
           </p>
@@ -218,6 +246,7 @@ onMounted(cargar)
             <thead>
               <tr class="bg-slate-50 border-b border-slate-100 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500 text-left">
                 <th class="px-5 py-3">Asistente</th>
+                <th v-if="conButacas" class="px-5 py-3">Butacas y acompañantes</th>
                 <th class="px-5 py-3">Email</th>
                 <th class="px-5 py-3">RUT</th>
                 <th class="px-5 py-3">Teléfono</th>
@@ -232,11 +261,33 @@ onMounted(cargar)
                     <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-brand to-brand-700 text-white font-bold flex items-center justify-center text-xs flex-shrink-0">
                       {{ inicialesDe(i.usuario.nombre, i.usuario.apellido) }}
                     </div>
-                    <p class="font-semibold text-slate-900">
-                      {{ i.usuario.nombre }} {{ i.usuario.apellido || '' }}
-                    </p>
+                    <div>
+                      <p class="font-semibold text-slate-900">
+                        {{ i.usuario.nombre }} {{ i.usuario.apellido || '' }}
+                      </p>
+                      <p v-if="conButacas" class="text-xs text-slate-500">
+                        {{ i.personas }} {{ i.personas === 1 ? 'persona' : 'personas' }}
+                      </p>
+                    </div>
                   </div>
                 </td>
+
+                <td v-if="conButacas" class="px-5 py-4">
+                  <ul v-if="i.butacas?.length" class="space-y-1">
+                    <li v-for="b in i.butacas" :key="b.id" class="flex items-center gap-2 whitespace-nowrap">
+                      <span
+                        class="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded text-[11px] font-bold"
+                        :class="b.tipo === 'MOVILIDAD_REDUCIDA'
+                          ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
+                          : 'bg-slate-100 text-slate-700'"
+                        :title="b.tipo === 'MOVILIDAD_REDUCIDA' ? 'Movilidad reducida' : null"
+                      >{{ b.etiqueta }}</span>
+                      <span class="text-slate-700 text-xs">{{ b.nombre }}</span>
+                    </li>
+                  </ul>
+                  <span v-else class="text-slate-400">—</span>
+                </td>
+
                 <td class="px-5 py-4 text-slate-700 truncate max-w-[240px]">{{ i.usuario.email }}</td>
                 <td class="px-5 py-4 text-slate-700 whitespace-nowrap">
                   {{ i.usuario.rut ? formatearRut(i.usuario.rut) : '—' }}

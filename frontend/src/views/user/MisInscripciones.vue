@@ -181,6 +181,26 @@ onMounted(cargar)
             {{ fechaCompleta(i.evento.fecha) }} · {{ fechaHora(i.evento.fecha) }} h
           </p>
           <p class="text-sm text-slate-500 truncate">{{ i.evento.lugar }}</p>
+
+          <!-- Butacas del teatro. El vecino tiene que poder ver dónde le toca sentarse
+               sin abrir el evento, que es lo primero que se pregunta al llegar. -->
+          <div v-if="i.butacas?.length" class="mt-2 flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              {{ i.butacas.length === 1 ? 'Butaca' : 'Butacas' }}
+            </span>
+            <span
+              v-for="b in i.butacas"
+              :key="b.id"
+              class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold"
+              :class="b.tipo === 'MOVILIDAD_REDUCIDA'
+                ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
+                : 'bg-brand-50 text-brand-700'"
+              :title="`${b.nombre}${b.tipo === 'MOVILIDAD_REDUCIDA' ? ' · movilidad reducida' : ''}`"
+            >{{ b.etiqueta }}</span>
+            <span class="text-[11px] text-slate-400">
+              · {{ i.butacas.length }} {{ i.butacas.length === 1 ? 'persona' : 'personas' }}
+            </span>
+          </div>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">

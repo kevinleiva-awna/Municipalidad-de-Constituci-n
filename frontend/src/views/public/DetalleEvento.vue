@@ -9,6 +9,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import CtaRegistro from '../../components/CtaRegistro.vue'
 import BadgeCupos from '../../components/BadgeCupos.vue'
 import EstadoVacio from '../../components/EstadoVacio.vue'
+import MapaButacas from '../../components/MapaButacas.vue'
 import { descargarICS } from '../../utils/ics'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -16,7 +17,7 @@ const route = useRoute()
 const toast = useToast()
 const auth = useAuthStore()
 const { confirm } = useConfirm()
-const { obtener } = useEventos()
+const { obtener, butacas: obtenerButacas } = useEventos()
 const { estado: estadoInscripcion, inscribirse, anular } = useInscripciones()
 
 const evento = ref(null)
@@ -27,6 +28,18 @@ const enviando = ref(false)
 const requiereCuenta = ref(false)
 const noEncontrado = ref(false)
 const error = ref(false)
+// `exclusivo` distingue las dos razones del 403: la cartelera recortada por fecha se
+// desbloquea sola el mes que viene, la exclusiva del pase cultural nunca sin cuenta.
+const esExclusivo = ref(false)
+
+// --- Butacas numeradas (teatro) ---
+const mapa = ref(null)
+const cargandoMapa = ref(false)
+const errorMapa = ref(false)
+// Butacas elegidas, en el orden en que se hizo clic. La primera es la del titular.
+const seleccion = ref([])
+// { [butacaId]: 'Nombre Apellido' } — quién ocupa cada butaca.
+const nombres = ref({})
 
 function fmt(iso) {
   if (!iso) return null
@@ -76,6 +89,25 @@ function agregarACalendario() {
   toast.success('Evento descargado a tu calendario')
 }
 
+// Carga el mapa de butacas. Solo tiene sentido con sesión: el endpoint responde 401
+// al anónimo a propósito, porque la platea es parte del pase cultural.
+async function cargarMapa() {
+  if (!evento.value?.requiereButaca || !auth.isAuthenticated) return
+  cargandoMapa.value = true
+  errorMapa.value = false
+  try {
+    mapa.value = await obtenerButacas(props.id)
+    // Al recargar el mapa se descarta la selección en curso: los ids podrían haber
+    // quedado ocupados por otro vecino y confirmar mandaría butacas ya tomadas.
+    seleccion.value = []
+    nombres.value = {}
+  } catch {
+    errorMapa.value = true
+  } finally {
+    cargandoMapa.value = false
+  }
+}
+
 async function cargar() {
   cargando.value = true
   requiereCuenta.value = false
@@ -85,6 +117,7 @@ async function cargar() {
     const data = await obtener(props.id)
     evento.value = data.evento
     miInscripcion.value = data.miInscripcion || null
+    await cargarMapa()
   } catch (err) {
     const res = err.response
     // 403 REQUIERE_CUENTA: el evento existe pero está fuera de la cartelera pública.
@@ -92,6 +125,7 @@ async function cargar() {
     // un enlace compartido por WhatsApp necesita entender qué pasó.
     if (res?.status === 403 && res.data?.codigo === 'REQUIERE_CUENTA') {
       requiereCuenta.value = true
+      esExclusivo.value = Boolean(res.data?.exclusivo)
       return
     }
     if (res?.status === 404) {
@@ -106,7 +140,7 @@ async function cargar() {
 }
 
 // Refresca cupos e inscripción propia sin recargar la página. Se usa cuando alguien
-// pierde el último cupo mientras completaba la acción.
+// pierde el último cupo (o la última butaca) mientras completaba la acción.
 async function refrescarCupos() {
   if (!auth.isAuthenticated || !evento.value) return
   try {
@@ -124,6 +158,8 @@ const yaFinalizo = computed(() => {
   return new Date(ev.fechaFin || ev.fecha) < new Date()
 })
 
+const requiereButaca = computed(() => Boolean(evento.value?.requiereButaca))
+
 // Máquina de estados del botón de inscripción, en un solo lugar para no ensuciar el
 // template con seis condiciones anidadas.
 const estadoBoton = computed(() => {
@@ -135,8 +171,102 @@ const estadoBoton = computed(() => {
   if (!auth.perfilCompleto) return 'perfilIncompleto'
   if (miInscripcion.value) return 'inscrito'
   if (evento.value.cupos?.completo) return 'agotado'
+  // En el teatro no hay un botón "Inscribirme" suelto: primero se eligen butacas.
+  if (requiereButaca.value) return 'eligiendoButacas'
   return 'disponible'
 })
+
+// --- Selección de butacas ---
+
+function toggleButaca(butaca) {
+  const i = seleccion.value.findIndex((b) => b.id === butaca.id)
+  if (i >= 0) {
+    seleccion.value.splice(i, 1)
+    delete nombres.value[butaca.id]
+    return
+  }
+
+  // El tope se valida ACÁ y no solo en el mapa. MapaButacas deshabilita las butacas
+  // libres al llegar al máximo, pero eso depende de `props.seleccion`, que Vue
+  // propaga en el siguiente tick: una ráfaga de clics (doble clic, tapping rápido en
+  // móvil) entra varias veces antes de que el botón quede deshabilitado y se pasaba
+  // del límite. Acá `seleccion.value` ya está actualizado de forma sincrónica.
+  if (seleccion.value.length >= maxButacas.value) {
+    toast.info(`Puedes elegir hasta ${maxButacas.value} `
+      + `${maxButacas.value === 1 ? 'butaca' : 'butacas'} en este evento.`)
+    return
+  }
+
+  seleccion.value.push({ id: butaca.id, etiqueta: butaca.etiqueta, tipo: butaca.tipo })
+  // La primera butaca se prellena con el nombre del titular: en la práctica siempre
+  // va él, y así el caso de una sola persona no obliga a escribir nada.
+  nombres.value[butaca.id] = seleccion.value.length === 1 ? (auth.nombreCompleto || '') : ''
+}
+
+function quitarButaca(id) {
+  const i = seleccion.value.findIndex((b) => b.id === id)
+  if (i >= 0) seleccion.value.splice(i, 1)
+  delete nombres.value[id]
+}
+
+// Ordenadas por fila y número para mostrarlas, aunque se hayan elegido salteadas.
+const seleccionOrdenada = computed(() => [...seleccion.value].sort(
+  (a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es', { numeric: true }),
+))
+
+const maxButacas = computed(() => mapa.value?.evento?.maxButacas || evento.value?.maxButacas || 4)
+
+// Todas las butacas elegidas necesitan un nombre. Se valida acá y en el backend: el
+// listado para llamar a confirmar no sirve con casillas vacías.
+const faltanNombres = computed(() => seleccion.value.some(
+  (b) => (nombres.value[b.id] || '').trim().length < 3,
+))
+
+const puedeConfirmar = computed(() => seleccion.value.length > 0
+  && !faltanNombres.value
+  && !enviando.value)
+
+async function onReservarButacas() {
+  if (!puedeConfirmar.value) return
+  enviando.value = true
+  try {
+    const payload = seleccion.value.map((b) => ({
+      butacaId: b.id,
+      nombre: (nombres.value[b.id] || '').trim(),
+    }))
+    const data = await inscribirse(props.id, payload)
+    // La respuesta viene en orden de selección (el orden en que se hizo clic); el
+    // backend las devuelve ordenadas por butaca en las siguientes cargas. Se ordena
+    // acá para que la lista no cambie de orden al recargar la página.
+    miInscripcion.value = {
+      ...data.inscripcion,
+      butacas: [...(data.butacas || [])].sort(
+        (a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es', { numeric: true }),
+      ),
+    }
+    evento.value = { ...evento.value, cupos: data.cupos }
+    seleccion.value = []
+    nombres.value = {}
+    await cargarMapa()
+    const n = data.butacas?.length || 0
+    toast.success(`¡Listo! Reservaste ${n} ${n === 1 ? 'butaca' : 'butacas'}.`)
+  } catch (err) {
+    const codigo = err.response?.data?.codigo
+    // Si alguien tomó una butaca mientras elegía, el mapa se recarga: seguir
+    // mostrándola libre invita a reintentar y volver a fallar.
+    if (codigo === 'BUTACA_OCUPADA' || codigo === 'BUTACA_INVALIDA') {
+      toast.error(err.response.data.error)
+      await cargarMapa()
+    } else if (codigo === 'ya_inscrito') {
+      await refrescarCupos()
+      await cargarMapa()
+    } else if (err.response?.status !== 401) {
+      toast.error(err.response?.data?.error || 'No se pudo completar la reserva')
+    }
+  } finally {
+    enviando.value = false
+  }
+}
 
 async function onInscribirse() {
   if (enviando.value) return
@@ -163,9 +293,14 @@ async function onInscribirse() {
 
 async function onAnular() {
   if (enviando.value) return
+  const misButacas = miInscripcion.value?.butacas || []
   const ok = await confirm({
     title: 'Anular tu inscripción',
-    message: `Se liberará tu cupo en "${evento.value.titulo}". Podrás volver a inscribirte si quedan cupos.`,
+    message: misButacas.length
+      ? `Se liberarán tus ${misButacas.length === 1 ? 'butaca' : 'butacas'} `
+        + `${misButacas.map((b) => b.etiqueta).join(', ')} en "${evento.value.titulo}". `
+        + 'Podrás volver a reservar, pero no se te guardan las mismas butacas.'
+      : `Se liberará tu cupo en "${evento.value.titulo}". Podrás volver a inscribirte si quedan cupos.`,
     confirmText: 'Anular inscripción',
     cancelText: 'Mantener',
     variant: 'warning',
@@ -177,7 +312,12 @@ async function onAnular() {
     const data = await anular(props.id)
     miInscripcion.value = null
     evento.value = { ...evento.value, cupos: data.cupos }
-    toast.success('Inscripción anulada')
+    // Las butacas quedan libres para el resto de los vecinos: hay que redibujarlas.
+    await cargarMapa()
+    toast.success(data.butacasLiberadas
+      ? `Inscripción anulada. Liberaste ${data.butacasLiberadas} `
+        + `${data.butacasLiberadas === 1 ? 'butaca' : 'butacas'}.`
+      : 'Inscripción anulada')
   } catch (err) {
     if (err.response?.status !== 401) {
       toast.error(err.response?.data?.error || 'No se pudo anular la inscripción')
@@ -229,8 +369,12 @@ onMounted(cargar)
         variant="brand"
         icono="candado"
         :redirect="route.fullPath"
-        titulo="Este evento es parte de la cartelera completa"
-        descripcion="Sin cuenta se muestra solo la cartelera del mes en curso. Crea tu cuenta gratis para ver todos los eventos que vienen, inscribirte y acceder a los beneficios para vecinos."
+        :titulo="esExclusivo
+          ? 'Este evento es exclusivo del pase cultural'
+          : 'Este evento es parte de la cartelera completa'"
+        :descripcion="esExclusivo
+          ? 'Las funciones del Teatro Municipal son solo para vecinos inscritos en el pase cultural. Crea tu cuenta gratis para verlas, elegir tus butacas y acceder a los beneficios en el comercio local.'
+          : 'Sin cuenta se muestra solo la cartelera del mes en curso. Crea tu cuenta gratis para ver todos los eventos que vienen, inscribirte y acceder a los beneficios para vecinos.'"
       />
 
       <div class="text-center">
@@ -313,6 +457,17 @@ onMounted(cargar)
               >
                 {{ esGratuito ? 'Entrada gratuita' : `$${evento.valor.toLocaleString('es-CL')}` }}
               </span>
+              <!-- Solo se ve estando dentro, así que no revela nada: refuerza que el
+                   pase cultural sirve para algo concreto. -->
+              <span
+                v-if="evento.soloInscritos"
+                class="inline-flex items-center gap-1 text-xs font-bold px-3 py-1 rounded-full bg-white text-brand"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.5a.56.56 0 0 1 1.04 0l2.12 4.3 4.75.69c.46.07.64.63.31.96l-3.44 3.35.81 4.73c.08.46-.4.81-.81.6L12 15.9l-4.26 2.23c-.41.21-.89-.14-.81-.6l.81-4.73-3.44-3.35a.56.56 0 0 1 .31-.96l4.75-.69 2.12-4.3Z" />
+                </svg>
+                Exclusivo pase cultural
+              </span>
             </div>
 
             <h1 class="text-3xl md:text-5xl font-bold leading-tight mb-3">{{ evento.titulo }}</h1>
@@ -382,9 +537,12 @@ onMounted(cargar)
                     </svg>
                   </div>
                   <div>
-                    <dt class="text-xs text-slate-500 uppercase tracking-wide font-semibold">Aforo</dt>
+                    <dt class="text-xs text-slate-500 uppercase tracking-wide font-semibold">
+                      {{ evento.cupos.unidad === 'butacas' ? 'Butacas' : 'Aforo' }}
+                    </dt>
                     <dd class="text-slate-900 font-medium mt-0.5">
-                      {{ evento.cupos.inscritos }} de {{ evento.cupos.aforo }} inscritos
+                      {{ evento.cupos.inscritos }} de {{ evento.cupos.aforo }}
+                      {{ evento.cupos.unidad === 'butacas' ? 'ocupadas' : 'inscritos' }}
                     </dd>
                   </div>
                 </div>
@@ -473,9 +631,15 @@ onMounted(cargar)
                       <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
                     </svg>
                     <div>
-                      <p class="text-sm font-bold text-emerald-900">Estás inscrito</p>
+                      <p class="text-sm font-bold text-emerald-900">
+                        {{ (miInscripcion?.butacas || []).length ? 'Tienes butacas reservadas' : 'Estás inscrito' }}
+                      </p>
+                      <p v-if="(miInscripcion?.butacas || []).length" class="text-xs text-emerald-800 mt-0.5 font-semibold">
+                        {{ miInscripcion.butacas.map((b) => b.etiqueta).join(' · ') }}
+                      </p>
                       <p v-if="miInscripcion?.createdAt" class="text-xs text-emerald-800 mt-0.5">
-                        Reservaste tu cupo el {{ fmtFechaInscripcion(miInscripcion.createdAt) }}
+                        {{ (miInscripcion?.butacas || []).length ? 'Reservadas' : 'Reservaste tu cupo' }}
+                        el {{ fmtFechaInscripcion(miInscripcion.createdAt) }}
                       </p>
                     </div>
                   </div>
@@ -485,6 +649,25 @@ onMounted(cargar)
                     class="w-full inline-flex items-center justify-center gap-2 border border-slate-200 text-slate-700 font-semibold px-5 py-3 rounded-xl hover:bg-slate-50 disabled:opacity-60 transition"
                     @click="onAnular"
                   >{{ enviando ? 'Anulando…' : 'Anular inscripción' }}</button>
+                </template>
+
+                <!-- Teatro: el primario lleva al plano, que vive en la columna
+                     principal porque necesita el ancho completo. -->
+                <template v-else-if="estadoBoton === 'eligiendoButacas'">
+                  <a
+                    href="#butacas"
+                    class="w-full inline-flex items-center justify-center gap-2 bg-brand text-white font-semibold px-5 py-3 rounded-xl hover:bg-brand-600 hover:-translate-y-0.5 active:translate-y-0 transition shadow-brand"
+                  >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6Z" />
+                    </svg>
+                    {{ seleccion.length
+                      ? `Ver mi selección (${seleccion.length})`
+                      : 'Elegir mis butacas' }}
+                  </a>
+                  <p class="text-xs text-slate-500 text-center">
+                    Hasta {{ maxButacas }} butacas por vecino. Una butaca por persona.
+                  </p>
                 </template>
 
                 <template v-else-if="estadoBoton === 'agotado'">
@@ -544,6 +727,156 @@ onMounted(cargar)
             </div>
           </aside>
         </div>
+        <!-- ============ BUTACAS NUMERADAS (teatro) ============ ===
+             Va FUERA del grid, a ancho completo. Dentro de la columna de 2/3 el plano
+             de 27 butacas por fila no cabe y quedaba comprimido y sin scroll. -->
+        <section
+          v-if="requiereButaca"
+          id="butacas"
+          class="mt-8 bg-white rounded-2xl p-6 md:p-8 shadow-soft border border-slate-100 scroll-mt-24"
+        >
+          <header class="mb-5">
+            <h2 class="font-bold text-slate-900">
+              {{ miInscripcion ? 'Tus butacas' : 'Elige tus butacas' }}
+            </h2>
+            <p v-if="!miInscripcion" class="text-sm text-slate-500 mt-1">
+              Una butaca por persona. Indica el nombre y apellido de cada asistente:
+              la Municipalidad los llama antes de la función para confirmar.
+            </p>
+          </header>
+
+          <!-- Ya reservó: resumen, sin mapa editable -->
+          <div v-if="miInscripcion" class="space-y-4">
+            <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4">
+              <p class="text-sm font-bold text-emerald-900 mb-3">
+                {{ (miInscripcion.butacas || []).length }}
+                {{ (miInscripcion.butacas || []).length === 1 ? 'butaca reservada' : 'butacas reservadas' }}
+              </p>
+              <ul class="space-y-2">
+                <li
+                  v-for="b in (miInscripcion.butacas || [])"
+                  :key="b.id"
+                  class="flex items-center gap-3 text-sm"
+                >
+                  <span class="inline-flex items-center justify-center min-w-[3rem] px-2 py-1 rounded-lg bg-emerald-600 text-white font-bold text-xs">
+                    {{ b.etiqueta }}
+                  </span>
+                  <span class="text-emerald-900 font-medium">{{ b.nombre }}</span>
+                  <span
+                    v-if="b.tipo === 'MOVILIDAD_REDUCIDA'"
+                    class="text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-100 px-2 py-0.5 rounded"
+                  >Movilidad reducida</span>
+                </li>
+              </ul>
+            </div>
+            <MapaButacas
+              v-if="mapa"
+              :filas="mapa.filas"
+              :max-butacas="maxButacas"
+              deshabilitado
+            />
+          </div>
+
+          <!-- Aún no reservó: mapa interactivo -->
+          <template v-else>
+            <div v-if="cargandoMapa" class="py-10 text-center text-slate-500 text-sm">
+              Cargando el plano de la sala…
+            </div>
+
+            <div v-else-if="errorMapa" class="py-8 text-center">
+              <p class="text-sm text-slate-600 mb-3">No se pudo cargar el plano de butacas.</p>
+              <button
+                type="button"
+                class="inline-flex items-center gap-2 bg-brand text-white px-5 py-2.5 rounded-xl hover:bg-brand-600 transition font-semibold text-sm"
+                @click="cargarMapa"
+              >Reintentar</button>
+            </div>
+
+            <template v-else-if="mapa">
+              <p class="text-xs text-slate-500 mb-4">
+                {{ mapa.recinto.nombre }} · {{ mapa.resumen.disponibles }} de
+                {{ mapa.resumen.activas }} butacas disponibles ·
+                puedes elegir hasta {{ maxButacas }}
+              </p>
+
+              <MapaButacas
+                :filas="mapa.filas"
+                :seleccion="seleccion.map((b) => b.id)"
+                :max-butacas="maxButacas"
+                :deshabilitado="yaFinalizo || enviando"
+                @toggle="toggleButaca"
+              />
+
+              <!-- Nombres por butaca -->
+              <div v-if="seleccion.length" class="mt-6 pt-6 border-t border-slate-100">
+                <h3 class="font-bold text-slate-900 text-sm mb-1">
+                  ¿Quién ocupa cada butaca?
+                </h3>
+                <p class="text-xs text-slate-500 mb-4">
+                  {{ seleccion.length }}
+                  {{ seleccion.length === 1 ? 'butaca elegida' : 'butacas elegidas' }},
+                  o sea {{ seleccion.length }}
+                  {{ seleccion.length === 1 ? 'persona' : 'personas' }}.
+                </p>
+
+                <ul class="space-y-3">
+                  <li
+                    v-for="b in seleccionOrdenada"
+                    :key="b.id"
+                    class="flex items-center gap-3"
+                  >
+                    <span class="inline-flex items-center justify-center min-w-[3rem] px-2 py-1.5 rounded-lg bg-brand text-white font-bold text-xs shrink-0">
+                      {{ b.etiqueta }}
+                    </span>
+                    <label class="flex-1">
+                      <span class="sr-only">Nombre de quien ocupa la butaca {{ b.etiqueta }}</span>
+                      <input
+                        v-model="nombres[b.id]"
+                        type="text"
+                        maxlength="120"
+                        placeholder="Nombre y apellido"
+                        class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-brand focus:ring-4 focus:ring-brand/10 outline-none transition"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      class="text-slate-400 hover:text-red-600 transition p-1.5 rounded-lg hover:bg-red-50 shrink-0"
+                      :aria-label="`Quitar la butaca ${b.etiqueta}`"
+                      @click="quitarButaca(b.id)"
+                    >
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </li>
+                </ul>
+
+                <p v-if="faltanNombres" class="mt-3 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Falta el nombre de al menos una butaca.
+                </p>
+
+                <button
+                  type="button"
+                  :disabled="!puedeConfirmar"
+                  class="mt-5 w-full inline-flex items-center justify-center gap-2 bg-brand text-white font-semibold px-5 py-3 rounded-xl hover:bg-brand-600 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:hover:translate-y-0 transition shadow-brand"
+                  @click="onReservarButacas"
+                >
+                  <svg v-if="enviando" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+                  </svg>
+                  {{ enviando
+                    ? 'Reservando…'
+                    : `Reservar ${seleccion.length} ${seleccion.length === 1 ? 'butaca' : 'butacas'}` }}
+                </button>
+              </div>
+
+              <p v-else class="mt-5 text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
+                Toca las butacas del plano para elegirlas.
+              </p>
+            </template>
+          </template>
+        </section>
       </div>
     </article>
   </div>

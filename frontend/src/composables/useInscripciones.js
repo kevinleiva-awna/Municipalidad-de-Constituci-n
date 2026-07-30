@@ -9,8 +9,12 @@ export function useInscripciones() {
     return data
   }
 
-  async function inscribirse(eventoId) {
-    const { data } = await axios.post(`/eventos/${eventoId}/inscripcion`)
+  // `butacas` solo va en los eventos con platea numerada: es un array de
+  // `{ butacaId, nombre }`, una entrada por persona del grupo. El backend rechaza
+  // mandarlo en un evento sin butacas, así que no se envía si no corresponde.
+  async function inscribirse(eventoId, butacas = null) {
+    const body = butacas?.length ? { butacas } : undefined
+    const { data } = await axios.post(`/eventos/${eventoId}/inscripcion`, body)
     return data
   }
 

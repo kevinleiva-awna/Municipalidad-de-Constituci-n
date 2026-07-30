@@ -6,9 +6,15 @@ import { computed } from 'vue'
 // Nunca comunica por color solamente: cada estado lleva texto explícito, y la barra
 // expone role="progressbar" con aria-valuetext.
 const props = defineProps({
-  cupos: { type: Object, default: null }, // { aforo, inscritos, disponibles, completo }
+  // { aforo, inscritos, disponibles, completo, unidad }
+  // `unidad` es 'butacas' en los eventos con platea numerada e 'inscritos' en el
+  // resto. Cambia solo el vocabulario: en el teatro lo que se llena son butacas, y
+  // decir "cupos" ahí confunde, porque un grupo familiar es un cupo y cuatro butacas.
+  cupos: { type: Object, default: null },
   mostrarBarra: { type: Boolean, default: false },
 })
+
+const esButacas = computed(() => props.cupos?.unidad === 'butacas')
 
 // aforo null = sin límite. Ojo con aforo 0: es válido y significa cero cupos, así que
 // no se puede usar un chequeo de falsy.
@@ -23,14 +29,22 @@ const estado = computed(() => {
   return proporcion <= 0.2 ? 'ultimos' : 'disponible'
 })
 
+// "butaca" es femenino y "cupo" masculino, así que el cuantificador también cambia:
+// "¡Últimas 3 butacas!" pero "¡Últimos 3 cupos!".
+const palabras = computed(() => (esButacas.value
+  ? { uno: 'butaca', varios: 'butacas', ultimos: 'Últimas', ocupados: 'butacas ocupadas' }
+  : { uno: 'cupo', varios: 'cupos', ultimos: 'Últimos', ocupados: 'inscritos' }))
+
 const texto = computed(() => {
   const c = props.cupos
   if (!c) return ''
+  const { uno, varios, ultimos } = palabras.value
+  const n = c.disponibles
   switch (estado.value) {
-    case 'sinLimite': return 'Sin límite de cupos'
-    case 'agotado':   return 'Cupos agotados'
-    case 'ultimos':   return `¡Últimos ${c.disponibles} ${c.disponibles === 1 ? 'cupo' : 'cupos'}!`
-    default:          return `${c.disponibles} ${c.disponibles === 1 ? 'cupo disponible' : 'cupos disponibles'}`
+    case 'sinLimite': return `Sin límite de ${varios}`
+    case 'agotado':   return esButacas.value ? 'Sin butacas disponibles' : 'Cupos agotados'
+    case 'ultimos':   return `¡${ultimos} ${n} ${n === 1 ? uno : varios}!`
+    default:          return `${n} ${n === 1 ? uno : varios} ${n === 1 ? 'disponible' : 'disponibles'}`
   }
 })
 
@@ -68,7 +82,7 @@ const porcentajeOcupado = computed(() => {
         :aria-valuenow="cupos.inscritos"
         :aria-valuemin="0"
         :aria-valuemax="cupos.aforo"
-        :aria-valuetext="`${cupos.inscritos} de ${cupos.aforo} cupos ocupados`"
+        :aria-valuetext="`${cupos.inscritos} de ${cupos.aforo} ${palabras.ocupados}`"
       >
         <div
           class="h-full rounded-full transition-all duration-500"
@@ -81,7 +95,7 @@ const porcentajeOcupado = computed(() => {
         ></div>
       </div>
       <p class="text-xs text-slate-500 mt-1.5">
-        {{ cupos.inscritos }} de {{ cupos.aforo }} inscritos
+        {{ cupos.inscritos }} de {{ cupos.aforo }} {{ palabras.ocupados }}
       </p>
     </div>
   </div>

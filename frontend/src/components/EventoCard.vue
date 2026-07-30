@@ -63,6 +63,19 @@ const valorTexto = computed(() =>
       <span class="absolute bottom-3 left-3 bg-black/60 backdrop-blur-sm text-white text-[11px] font-semibold px-2.5 py-1 rounded-full uppercase tracking-wide">
         {{ evento.tipo }}
       </span>
+
+      <!-- Exclusivo del pase cultural. Solo llega a la tarjeta si el vecino ya tiene
+           sesión (el backend no lo manda a los anónimos), así que no revela nada:
+           le muestra que su cuenta le está dando acceso a algo. -->
+      <span
+        v-if="evento.soloInscritos"
+        class="absolute bottom-3 right-3 inline-flex items-center gap-1 bg-brand text-white text-[11px] font-bold px-2.5 py-1 rounded-full shadow-soft-md"
+      >
+        <svg class="w-3 h-3" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11.48 3.5a.56.56 0 0 1 1.04 0l2.12 4.3 4.75.69c.46.07.64.63.31.96l-3.44 3.35.81 4.73c.08.46-.4.81-.81.6L12 15.9l-4.26 2.23c-.41.21-.89-.14-.81-.6l.81-4.73-3.44-3.35a.56.56 0 0 1 .31-.96l4.75-.69 2.12-4.3Z" />
+        </svg>
+        Pase cultural
+      </span>
     </div>
 
     <!-- Contenido -->
