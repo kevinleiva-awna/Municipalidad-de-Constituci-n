@@ -51,8 +51,13 @@ model Evento {
   descripcion  String?   @db.Text
   fecha        DateTime
   fechaFin     DateTime?
+  // Texto libre, se mantiene por compatibilidad y para los eventos al aire libre
+  // (Costanera, Plaza de Armas) que no son un recinto del catálogo. Cuando hay
+  // `recintoId`, este campo se rellena con el nombre del recinto.
   lugar        String    @db.VarChar(255)
   artista      String?   @db.VarChar(255)
+  // Ignorado cuando `requiereButaca`: ahí el aforo son las butacas activas del
+  // recinto. Ver utils/butacas.js.
   aforo        Int?
   categoria    String    @db.VarChar(100)
   tipo         String    @db.VarChar(50)
@@ -65,11 +70,114 @@ model Evento {
   creadoPor    User?     @relation("EventoCreador", fields: [creadoPorId], references: [id])
   creadoPorId  Int?
 
-  inscripciones Inscripcion[]
+  recinto   Recinto? @relation(fields: [recintoId], references: [id])
+  recintoId Int?
+
+  // Exclusivo del pase cultural: solo un vecino con sesión lo ve, sin importar la
+  // ventana de fecha de la cartelera pública. El gating por fecha sigue existiendo
+  // para el resto del catálogo; esto es un candado adicional, no un reemplazo.
+  soloInscritos Boolean @default(false)
+
+  // Exige elegir butacas al inscribirse. Solo tiene sentido con un recinto que
+  // tenga butacas numeradas; lo valida eventos.controller.js.
+  requiereButaca Boolean @default(false)
+
+  // Techo de butacas por inscripción, para que un vecino no bloquee media platea.
+  maxButacas Int @default(4)
+
+  inscripciones     Inscripcion[]
+  butacasReservadas InscripcionButaca[]
 
   // Query pública principal: publicado + rango de fecha + orderBy fecha.
   @@index([publicado, fecha])
   @@index([creadoPorId])
+  @@index([recintoId])
+}
+
+// Los edificios culturales de la comuna. Existe sobre todo para colgar de él el
+// catálogo de butacas: `Evento.lugar` es texto libre y con él "Teatro",
+// "teatro municipal" y "Teatro Municipal " serían tres salas distintas.
+model Recinto {
+  id        Int     @id @default(autoincrement())
+  nombre    String  @unique @db.VarChar(191)
+  // Identificador estable para el seed y las migraciones. El nombre lo puede
+  // editar un admin y eso no debe desconectar el catálogo de butacas.
+  slug      String  @unique @db.VarChar(191)
+  direccion String? @db.VarChar(255)
+  // Solo los recintos con butacas numeradas exponen mapa de selección. Los otros
+  // edificios culturales siguen con el aforo simple.
+  tieneButacas Boolean  @default(false)
+  activo       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  butacas Butaca[]
+  eventos Evento[]
+}
+
+// Catálogo físico de la sala, independiente de los eventos. Se carga una vez desde
+// utils/teatro.js (transcripción del Excel de la Dirección de Cultura).
+model Butaca {
+  id        Int          @id @default(autoincrement())
+  recinto   Recinto      @relation(fields: [recintoId], references: [id], onDelete: Cascade)
+  recintoId Int
+  fila      String       @db.VarChar(10)
+  numero    Int
+  bloque    BloqueButaca
+  tipo      TipoButaca   @default(GENERAL)
+  // Posición visual dentro de la fila, 1 = extremo izquierdo del plano. NO coincide
+  // con `numero`: la numeración impresa decrece hacia la derecha (ver teatro.js).
+  orden     Int
+  // Fila del fondo = 1, la más cercana al escenario = la última. Ordena el dibujo.
+  ordenFila Int
+  // Permite retirar una butaca del pool (rota, ocupada por producción) sin borrar la
+  // fila ni perder las reservas históricas que la referencian.
+  activa    Boolean      @default(true)
+
+  reservas InscripcionButaca[]
+
+  @@unique([recintoId, fila, numero])
+  @@index([recintoId, activa])
+}
+
+enum BloqueButaca {
+  IZQUIERDA
+  CENTRO
+  DERECHA
+}
+
+enum TipoButaca {
+  GENERAL
+  MOVILIDAD_REDUCIDA
+}
+
+// Una butaca reservada por una inscripción. Una fila = una persona: la cantidad de
+// asistentes de un grupo es su cantidad de butacas.
+//
+// A diferencia de `Inscripcion`, acá NO hay soft cancel: anular borra estas filas.
+// Es deliberado. El unique (eventoId, butacaId) es lo único que impide que dos
+// vecinos tomen la misma butaca, y si las filas anuladas se quedaran, la butaca
+// quedaría bloqueada para siempre. MySQL no soporta unique parciales, así que el
+// diseño es el mismo en los dos motores. La auditoría vive en
+// `Inscripcion.canceladaEn`.
+model InscripcionButaca {
+  id            Int         @id @default(autoincrement())
+  inscripcion   Inscripcion @relation(fields: [inscripcionId], references: [id], onDelete: Cascade)
+  inscripcionId Int
+  butaca        Butaca      @relation(fields: [butacaId], references: [id], onDelete: Cascade)
+  butacaId      Int
+  // Desnormalizado a propósito: el unique de doble reserva necesita el evento en
+  // esta misma tabla, y navegando por `inscripcion` no se puede declarar.
+  evento        Evento      @relation(fields: [eventoId], references: [id], onDelete: Cascade)
+  eventoId      Int
+  // Nombre y apellido de quien ocupa la butaca. La del titular se rellena con su
+  // propio nombre; las demás son acompañantes. Es el dato con el que la Muni va
+  // llamando a confirmar asistencia.
+  nombre        String      @db.VarChar(191)
+  createdAt     DateTime    @default(now())
+
+  @@unique([eventoId, butacaId])
+  @@index([inscripcionId])
+  @@index([butacaId])
 }
 
 model Inscripcion {
@@ -86,6 +194,10 @@ model Inscripcion {
   estado      EstadoInscripcion @default(CONFIRMADA)
   createdAt   DateTime          @default(now())
   canceladaEn DateTime?
+
+  // Vacío en los eventos sin butacas numeradas. Cuando el evento las exige, hay una
+  // fila por persona del grupo.
+  butacas InscripcionButaca[]
 
   @@unique([eventoId, usuarioId])
   @@index([eventoId, estado])
