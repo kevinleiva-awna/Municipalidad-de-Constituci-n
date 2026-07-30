@@ -149,6 +149,35 @@ Prisma detecta la migración nueva y la aplica.
 - Cambiar tipo de columna sin migrar los datos (`VARCHAR(50)` → `VARCHAR(10)` puede perder datos).
 - Eliminar columnas que el código viejo todavía usa (si hay rollback parcial, queda inconsistente).
 
+### Caso concreto: migración de recintos y butacas
+
+`20260730140000_recintos_butacas_pase_cultural` es la primera migración que además de estructura **carga datos** (3 recintos y las 469 butacas del teatro). Tres cosas específicas:
+
+1. **Los pasos 5, 6 y 7 van en la MISMA ejecución.** El paso 6 usa una variable de sesión
+   (`SET @rec := (SELECT id FROM Recinto WHERE slug = 'teatro-municipal')`). En otra
+   sesión `@rec` llega `NULL` y los 469 `INSERT` fallan por FK. Pegar el archivo
+   completo en la pestaña SQL de phpMyAdmin, de una vez.
+
+2. **No borrar el `SET NAMES utf8mb4;` del paso 0.** El archivo lleva tildes
+   ("Constitución", "Biblioteca Pública") y el cliente `mysql` de terminal no asume
+   UTF-8: usa la codepage del sistema. Sin ese `SET NAMES`, "Constitución" se guarda
+   como `Constituci├│n` — verificado contra MySQL real.
+
+3. **Verificar los conteos al terminar**, con las queries que están al final del propio
+   archivo. Deben dar: 469 butacas en total, y por bloque 90 / 285 / 94. Si no cuadran,
+   el catálogo quedó incompleto y el aforo del teatro va a estar mal.
+
+Después de aplicar, revisar el backfill del paso 7 (liga los eventos que ya apuntaban
+al teatro por texto libre):
+
+```sql
+SELECT id, titulo, lugar, recintoId, soloInscritos, requiereButaca FROM `Evento` ORDER BY id;
+```
+
+El backfill **solo rellena `recintoId`**. No activa `soloInscritos` ni `requiereButaca`
+a propósito: eso cambiaría en silencio la visibilidad de eventos ya publicados. Los
+activa el funcionario evento por evento desde el panel.
+
 ---
 
 ## Escenario 5 — Cambio masivo (mejor re-empaquetar)

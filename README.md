@@ -16,6 +16,7 @@ PWA para la gestión cultural de la Municipalidad de Constitución (Dirección d
 - [Variables de entorno](#variables-de-entorno)
 - [Scripts disponibles](#scripts-disponibles)
 - [API REST](#api-rest)
+  - [Butacas numeradas (Teatro Municipal)](#butacas-numeradas-teatro-municipal)
 - [Roles del sistema](#roles-del-sistema)
 - [PWA](#pwa)
 - [Estado del sprint](#estado-del-sprint)
@@ -240,18 +241,22 @@ Base: `${VITE_API_URL}` → `/api`
 | Método | Endpoint | Auth | Descripción |
 |---|---|---|---|
 | GET | `/opciones/sectores` | Pública | Lista de sectores/localidades de la comuna. Fuente única de verdad para el `<select>` del registro. |
+| GET | `/opciones/recintos` | Pública | Edificios culturales: `{ id, nombre, slug, direccion, tieneButacas }`. Alimenta el `<select>` del formulario de eventos. **No expone butacas** — para eso está `/eventos/:id/butacas`, que exige cuenta. |
 
 ### Eventos
 
 | Método | Endpoint | Auth | Descripción |
 |---|---|---|---|
 | GET | `/eventos` | Pública (auth opcional) | Query: `categoria`, `lugar`, `tipo`, `desde`, `hasta`, `publicado`, `page`, `limit`. Responde `{ items, total, page, limit, acceso }` + `X-Total-Count`. Cada item trae `cupos`. **Ver "Cartelera diferenciada" abajo.** |
-| GET | `/eventos/:id` | Pública (auth opcional) | Responde `{ evento, miInscripcion }`. Borradores → 404 salvo gestor. Evento fuera de la ventana anónima → **403 `REQUIERE_CUENTA`**. |
+| GET | `/eventos/:id` | Pública (auth opcional) | Responde `{ evento, miInscripcion }`. Borradores → 404 salvo gestor. Evento fuera de la ventana anónima **o exclusivo del pase cultural** → **403 `REQUIERE_CUENTA`** (con `exclusivo: true` en el segundo caso). `miInscripcion.butacas` trae las butacas propias. |
+| GET | `/eventos/:id/butacas` | **Bearer** | Mapa de butacas. Solo eventos con `requiereButaca`; el resto → 400 `SIN_BUTACAS`. **Nunca dice quién ocupa cada butaca.** Ver "Butacas numeradas" abajo. |
 | POST | `/eventos` | ADMIN, FUNCIONARIO | Multipart/form-data con campos + `imagen` opcional. |
 | PUT | `/eventos/:id` | ADMIN o creador FUNCIONARIO | Actualización parcial. |
 | DELETE | `/eventos/:id` | ADMIN | Eliminación dura. Devuelve `inscripcionesEliminadas` (las inscripciones caen en cascada). |
 
-Campos del modelo `Evento`: `titulo`, `descripcion`, `fecha`, `fechaFin`, `lugar`, `artista`, `aforo`, `categoria`, `tipo`, `organizador`, `valor` (CLP, 0 = gratuito), `imagenUrl`, `publicado`.
+Campos del modelo `Evento`: `titulo`, `descripcion`, `fecha`, `fechaFin`, `lugar`, `artista`, `aforo`, `categoria`, `tipo`, `organizador`, `valor` (CLP, 0 = gratuito), `imagenUrl`, `publicado`, `recintoId`, `soloInscritos`, `requiereButaca`, `maxButacas`.
+
+> `recintoId` acepta **0 para desligar** el evento de su recinto. Hace falta un sentinel porque el `FormData` del panel descarta los strings vacíos y sin él no habría forma de devolver un evento del teatro a un lugar de texto libre. Cuando hay recinto, `lugar` se sincroniza con su nombre: los filtros públicos siguen usando `lugar`, y desalineados el evento aparecería en el filtro de una sala con las butacas de otra.
 
 #### Cartelera diferenciada
 
@@ -259,9 +264,11 @@ La respuesta de `/eventos` depende de si hay sesión, para dar preferencia real 
 
 | Quién | Qué ve | `publicado=all\|false` |
 |---|---|---|
-| **Anónimo** | Solo eventos con `fecha < fin del mes en curso` (hora de Chile). Sin `creadoPor`. | Ignorado: siempre solo publicados. |
-| **CIUDADANO** | Cartelera completa. Sin `creadoPor`. | Ignorado. |
+| **Anónimo** | Solo eventos con `fecha < fin del mes en curso` (hora de Chile) **y `soloInscritos = false`**. Sin `creadoPor`. | Ignorado: siempre solo publicados. |
+| **CIUDADANO** | Cartelera completa, incluidos los exclusivos. Sin `creadoPor`. | Ignorado. |
 | **ADMIN / FUNCIONARIO** | Cartelera completa + borradores. Con `creadoPor`. | Respetado. |
+
+Son **dos candados independientes**. El de fecha se abre solo el mes siguiente; `soloInscritos` no se abre nunca sin cuenta. Un evento del teatro de este mes queda oculto igual, y por eso el teaser de bloqueados cuenta los exclusivos desde hoy y no desde el corte de mes: si no, el vecino no tendría cómo enterarse de que existen.
 
 Al anónimo se le añade `bloqueados` con **solo conteos**, para poder dibujar el teaser sin filtrar datos:
 
@@ -290,12 +297,59 @@ El campo `acceso` (`anonimo` | `autenticado`) permite al frontend detectar un to
 | POST | `/eventos/:id/inscripcion` | Bearer | Reserva el cupo. 201 `{ inscripcion, cupos }`. Errores con `codigo`: `CUPOS_AGOTADOS`, `ya_inscrito`, `evento_finalizado`, `cuenta_inactiva`. |
 | DELETE | `/eventos/:id/inscripcion` | Bearer | Anula (soft cancel: `estado = CANCELADA`). Permite reinscribirse. |
 | GET | `/mis-inscripciones` | Bearer | Query: `estado` (`proximas`/`pasadas`), `page`, `limit`. |
-| GET | `/eventos/:id/asistentes` | ADMIN o creador FUNCIONARIO | Listado con **nombre y apellido**, email, RUT, teléfono y sector. Query: `q`, `estado`, `page`, `limit`. |
-| GET | `/eventos/:id/asistentes/exportar` | ADMIN o creador FUNCIONARIO | CSV `asistentes-<id>-YYYY-MM-DD.csv`, con BOM UTF-8. |
+| GET | `/eventos/:id/asistentes` | ADMIN o creador FUNCIONARIO | Listado con **nombre y apellido**, email, RUT, teléfono y sector. En eventos con butacas, cada fila trae `butacas` (con el nombre de cada ocupante) y `personas`. Query: `q`, `estado`, `page`, `limit`. |
+| GET | `/eventos/:id/asistentes/exportar` | ADMIN o creador FUNCIONARIO | CSV `asistentes-<id>-YYYY-MM-DD.csv`, con BOM UTF-8. Incluye `personas`, `butacas` (`F9 F10`) y `asistentes` (`F9: Ana Soto \| F10: Juan Pérez`). |
 
 **Control de aforo.** Las inscripciones confirmadas se cuentan contra `Evento.aforo` dentro de una transacción con `SELECT … FOR UPDATE` sobre la fila del evento. Sin ese bloqueo, dos clicks simultáneos en el último cupo sobrevenden: ni la transacción interactiva ni el nivel de aislamiento por defecto evitan el phantom insert. `aforo = null` es ilimitado; **`aforo = 0` significa cero cupos**, así que nunca usar un chequeo de falsy.
 
 `cupos` es `{ aforo, inscritos, disponibles, completo }`. `disponibles` se satura en 0 por si un admin baja el aforo por debajo de los ya inscritos.
+
+### Butacas numeradas (Teatro Municipal)
+
+Los eventos del teatro pueden exigir que el vecino elija butaca e indique **quién ocupa cada una**, para que la Municipalidad llame a confirmar asistencia antes de la función.
+
+**Una butaca = una persona.** La cantidad de asistentes de un grupo *es* su cantidad de butacas; no hay un campo "cuántas personas" aparte. Cada butaca lleva el nombre de quien la ocupa: la del titular se prellena con su propio nombre, las demás son sus acompañantes.
+
+| Método | Endpoint | Auth | Descripción |
+|---|---|---|---|
+| GET | `/eventos/:id/butacas` | Bearer | `{ evento, recinto, filas, resumen }`. `filas` viene en orden de dibujo (fondo → escenario, izquierda → derecha). Cada butaca trae `estado`: `LIBRE`, `OCUPADA`, `MIA` o `INACTIVA`. |
+| POST | `/eventos/:id/inscripcion` | Bearer | Body `{ butacas: [{ butacaId, nombre }] }`. Códigos de error: `BUTACAS_REQUERIDAS` (400), `BUTACA_INVALIDA` (400), `BUTACA_OCUPADA` (409), `BUTACAS_NO_APLICAN` (400 si se mandan butacas a un evento que no las usa). |
+| DELETE | `/eventos/:id/inscripcion` | Bearer | Libera las butacas. Devuelve `butacasLiberadas`. |
+
+> **El mapa NO dice quién ocupa cada butaca.** Un vecino solo ve `LIBRE`/`OCUPADA` y cuáles son suyas. Los nombres salen únicamente por `/eventos/:id/asistentes`, que es de gestores. Filtrarlos en el mapa expondría el nombre completo de cualquier vecino a cualquier otro con cuenta.
+
+**Aforo.** En un evento con butacas, `Evento.aforo` se **ignora**: el aforo son las butacas activas del recinto (469) y `cupos.inscritos` cuenta **personas sentadas**, no inscripciones. `cupos.unidad` (`butacas` | `inscritos`) le dice al frontend qué vocabulario usar — un grupo familiar es *una* inscripción y *cuatro* butacas, así que llamarlo "cupos" en el teatro confunde. `maxButacas` (default 4) limita el tamaño del grupo.
+
+**Solo el Teatro Municipal.** Cinco candados independientes, todos del lado del servidor:
+
+1. Solo `teatro-municipal` tiene butacas cargadas (469). Los otros recintos tienen 0.
+2. `Recinto.tieneButacas` es `true` únicamente en el teatro.
+3. `POST/PUT /eventos` rechaza `requiereButaca` si el recinto no tiene butacas → 400.
+4. `GET /eventos/:id/butacas` da 400 `SIN_BUTACAS` si el evento no las exige.
+5. Al reservar, las butacas se filtran por el `recintoId` **del evento**: un id de otra sala da `BUTACA_INVALIDA`.
+
+Para numerar otra sala en el futuro: agregar el `Recinto` con `tieneButacas: true` y su catálogo. No hay que tocar código.
+
+#### El plano de la sala
+
+`backend/src/utils/teatro.js` es la **única fuente de verdad** del catálogo: de ahí salen tanto el seed de desarrollo como los `INSERT` de las dos migraciones. Es la transcripción del Excel `BUTACAS_TEATRO_NUMERACION` entregado por la Dirección de Cultura (Yerko Espinoza, 29-07-2026).
+
+- 19 filas rotuladas **A** (junto al escenario) a **S** (fondo). El rótulo **incluye la letra I**, que el Excel no salta.
+- Tres bloques separados por dos pasillos, y dos accesos.
+- Numeración **corrida por fila y decreciente de izquierda a derecha**: la butaca 1 queda siempre al extremo derecho. Por eso `Butaca.orden` (posición visual) y `Butaca.numero` (número impreso) **no coinciden**.
+- Los bloques laterales se angostan en A, B y C: la platea es en abanico.
+- Totales, que sirven de test de la transcripción: bloque izquierdo **90** · centro **285** · derecho **94** · **total 469**. `verificarCatalogo()` los valida al cargar el módulo y revienta si alguien descuadra la sala.
+
+**Anular borra las butacas, no las cancela.** A diferencia de `Inscripcion` (soft cancel), las filas de `InscripcionButaca` se **borran** al anular. Es deliberado: el `UNIQUE (eventoId, butacaId)` es lo único que impide la doble reserva, y si las filas anuladas se quedaran, la butaca quedaría bloqueada para siempre. Un unique parcial (`WHERE estado = 'CONFIRMADA'`) lo resolvería en PostgreSQL pero **MySQL no los soporta**, y pre-prod es MySQL, así que el diseño es el mismo en los dos motores. La auditoría de la cancelación vive en `Inscripcion.canceladaEn`.
+
+**Integridad al editar.** Cambiar el recinto de un evento, o apagar `requiereButaca`, con reservas vivas responde **409 `BUTACAS_RESERVADAS`**: dejaría filas apuntando a butacas de otra sala.
+
+#### Pendiente de validar con la Muni
+
+- **Zona de movilidad reducida.** El Excel marca en naranja el rótulo "Q" del bloque derecho contra la leyenda "Personas con capacidades reducidas". Leído literal son las **4 butacas Q1-Q4**. Hay que confirmarlo.
+- **El cuarto edificio cultural.** Yerko menciona cuatro; las migraciones cargan los tres que ya aparecían como `lugar` en los datos (Teatro Municipal, Casa de la Cultura, Biblioteca Pública). El cuarto se agrega con un `INSERT` igual a esos — **no se inventó un nombre**.
+- **La letra I** en el rotulado físico de la sala, por si en la práctica se salta.
+- **Ocupación del teatro en el dashboard.** `/admin/stats` calcula la ocupación solo sobre eventos con `aforo` no nulo, así que los eventos con butacas quedan fuera de esa métrica (no falla, simplemente no los cuenta). Queda pendiente sumarlos contando butacas.
 
 ### Beneficios (promociones para vecinos inscritos)
 
@@ -349,14 +403,14 @@ Requieren rol **ADMIN**.
 
 | Rol | Permisos |
 |---|---|
-| **Anónimo** | Cartelera **solo del mes en curso**, con tarjetas bloqueadas y conteos de lo que viene. Login, registro y newsletter. No lee beneficios ni asistentes por API. |
-| **CIUDADANO** | Todo lo del anónimo + **cartelera completa**, inscripción a eventos con control de cupos, "Mis inscripciones", catálogo de **beneficios**, perfil propio editable. |
+| **Anónimo** | Cartelera **solo del mes en curso y sin los exclusivos del pase cultural**, con tarjetas bloqueadas y conteos de lo que viene. Login, registro y newsletter. No lee beneficios, butacas ni asistentes por API. |
+| **CIUDADANO** | Todo lo del anónimo + **cartelera completa** incluidos los exclusivos, inscripción a eventos con control de cupos, **selección de butacas en el teatro**, "Mis inscripciones", catálogo de **beneficios**, perfil propio editable. |
 | **FUNCIONARIO** | Crear eventos y beneficios, editar y duplicar solo los propios. Ve los **asistentes de sus propios eventos** y los exporta. No elimina. No gestiona usuarios. |
 | **ADMIN** | Control total: CRUD de eventos y beneficios (incluye DELETE), asistentes de cualquier evento, gestión de usuarios con password temporal, dashboard con métricas, exportaciones CSV. |
 
 Las rutas del frontend declaran `meta.auth`, `meta.roles` y `meta.layout`. El `beforeEach` guard las valida, arrastra el destino en `?redirect=` y redirige por rol cuando corresponde. `meta.layout: 'auto'` resuelve al panel administrativo para gestores y al layout público para el vecino, de modo que un ciudadano nunca ve el sidebar de admin.
 
-> **El gating es del servidor, no del cliente.** El difuminado de las tarjetas bloqueadas es decoración: los datos de los eventos fuera de la ventana anónima nunca se envían al navegador. No mover ese filtro al frontend.
+> **El gating es del servidor, no del cliente.** El difuminado de las tarjetas bloqueadas es decoración: los datos de los eventos fuera de la ventana anónima —y de los exclusivos del pase cultural— nunca se envían al navegador. El mapa de butacas exige `authMiddleware`, no `authOpcional`, para que un anónimo no pueda ni sondear qué queda libre. No mover ninguno de esos filtros al frontend.
 
 ---
 
@@ -470,7 +524,10 @@ Incluidos en la propuesta comercial original, **fuera del MVP** por restricción
 - **Verificación de email y recuperación de contraseña** (no hay endpoints todavía; el enlace de "olvidé mi contraseña" apunta a un correo de contacto).
 - **Refresh tokens y revocación de sesión.** Hoy el token vive 7 días y `authMiddleware` no consulta la BD, así que una cuenta desactivada conserva acceso de lectura hasta que expire. Está mitigado en el punto crítico: crear una inscripción sí verifica `activo`.
 - **Unificar las dos copias del backend** (`backend/` en PostgreSQL y `deploy/preprod/backend/` en MySQL) con un flag de entorno para el storage y un schema por proveedor. Mantenerlas sincronizadas a mano es el riesgo estructural más grande del repo.
-- **Cartelera del teatro** integrada con la boletería existente.
+- **Cartelera del teatro** integrada con la boletería existente. El plano de butacas y la reserva con nombre por asiento ya están implementados (ver "Butacas numeradas"); falta el puente con la boletería.
+- **Ocupación de los eventos con butacas en el dashboard**: `/admin/stats` mide ocupación sobre `aforo`, así que los eventos del teatro (donde el aforo lo define la sala) quedan fuera de esa métrica. Hay que contarlos por butacas reservadas.
+- **Cambiar de butaca sin anular.** Hoy, para moverse de asiento, el vecino anula y vuelve a reservar, y en el intertanto sus butacas quedan libres para cualquiera. Un endpoint de reasignación dentro de la misma transacción lo resolvería.
+- **Lista de espera por butaca** cuando la platea se llena, distinta de la lista de espera por aforo.
 - **Notificaciones push** (Web Push vía Service Worker).
 - **Dashboard avanzado**: mapas de calor, historial de participación, segmentación de audiencia.
 - **Mapa de lugares culturales** con Leaflet/OpenStreetMap (fuera del alcance de licitación actual).

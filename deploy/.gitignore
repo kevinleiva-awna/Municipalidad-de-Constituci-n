@@ -15,6 +15,10 @@ preprod/backend/.env.local
 # Bundle empaquetado — se regenera, no se versiona
 preprod/*.zip
 
+# PDF de las guías del cliente — se generan desde los .md que sí están versionados.
+# La fuente de verdad es el Markdown; el PDF es solo el formato de entrega.
+preprod/*.pdf
+
 # El lock se genera al instalar en local para probar el bundle de preprod.
 # ACTUALIZACIONES.md indica NO subirlo al servidor: cPanel genera el suyo.
 preprod/backend/package-lock.json
