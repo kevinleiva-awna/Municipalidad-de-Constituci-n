@@ -209,9 +209,29 @@ ahí Hostinger no alcanza `frontend/`, así que el build tiene que viajar hecho.
 **Esta vía elimina el retroceso silencioso.** El panel y nosotros desplegamos desde
 el mismo repositorio: si alguien aprieta *Save and redeploy*, reconstruye lo mismo.
 
-Sobre la rama: la que se conecte pasa a ser el disparador de producción. Conviene
-una rama dedicada (`produccion`) en vez de `main`, para que trabajar en main no
-publique sin querer.
+### Ramas
+
+La rama conectada en el panel es el **disparador de producción**: cualquier push a
+ella publica. Por eso no se conecta `main`.
+
+```
+trabajo  ->  main  ->  produccion  ->  Hostinger publica
+```
+
+`produccion` existe solo para eso. Desplegar es un merge explícito:
+
+```bash
+git checkout produccion
+git merge --ff-only main
+git push
+```
+
+Así trabajar en `main` nunca publica sin querer, y publicar es siempre un acto
+deliberado. Si el merge no puede ser fast-forward, es señal de que alguien
+commiteó directo sobre `produccion` — revisar antes de forzar nada.
+
+> La rama tiene que existir en GitHub antes de conectarla en el panel: Hostinger
+> solo ofrece ramas que ya estén en el remoto.
 
 ### 2. SSH (para urgencias)
 
