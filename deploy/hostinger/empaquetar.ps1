@@ -14,7 +14,6 @@ $ErrorActionPreference = 'Stop'
 
 $repo  = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $src   = Join-Path $repo 'deploy\preprod\backend'
-$front = Join-Path $repo 'frontend\dist'
 $out   = Join-Path $PSScriptRoot 'cultura-somoscultura.zip'
 $stage = Join-Path $env:TEMP ('cultura-pkg-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 
@@ -23,8 +22,11 @@ $stage = Join-Path $env:TEMP ('cultura-pkg-' + [guid]::NewGuid().ToString('N').S
 # actualizarla también en el panel o el despliegue no encuentra la aplicación.
 $pkg = Join-Path $stage 'cultura-preprod\backend'
 
-if (-not (Test-Path (Join-Path $front 'index.html'))) {
-  throw "No existe $front\index.html. Compilar primero: cd frontend; npm run build -- --mode hostinger"
+# La SPA se toma de public/, que está versionada, y NO de frontend/dist: así el
+# ZIP contiene exactamente lo mismo que el repositorio y lo que Hostinger
+# reconstruye desde GitHub. Si están desincronizados, correr publicar.ps1.
+if (-not (Test-Path (Join-Path $src 'public\index.html'))) {
+  throw "No existe $src\public\index.html. Correr primero: deploy/hostinger/publicar.ps1"
 }
 
 New-Item -ItemType Directory -Path $pkg -Force | Out-Null
@@ -41,8 +43,7 @@ New-Item -ItemType Directory -Path (Join-Path $pkg 'uploads') -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $pkg 'uploads\.gitkeep') -Force | Out-Null
 
 # El build de la SPA va en public/: src/app.js lo detecta y lo sirve.
-Copy-Item $front (Join-Path $pkg 'public') -Recurse
-Remove-Item (Join-Path $pkg 'public\.htaccess') -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $src 'public') $pkg -Recurse
 
 # ⚠️  NO usar Compress-Archive. En PowerShell 5.1 escribe los nombres de entrada
 #     con backslash, y al descomprimir en Linux no crea carpetas: deja archivos

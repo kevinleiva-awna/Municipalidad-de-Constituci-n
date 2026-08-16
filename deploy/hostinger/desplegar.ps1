@@ -23,7 +23,6 @@ $ErrorActionPreference = 'Stop'
 
 $repo  = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $src   = Join-Path $repo 'deploy\preprod\backend'
-$front = Join-Path $repo 'frontend\dist'
 $host_ = 'cultura'                     # alias de ~/.ssh/config
 $remoto = '~/domains/somoscultura.app/hbuilds/current/nodejs'
 
@@ -37,8 +36,10 @@ if (-not $token) {
   throw "Falta el token. Definir `$env:CULTURA_RESTART_TOKEN o crear deploy/hostinger/.restart-token"
 }
 
-if (-not (Test-Path (Join-Path $front 'index.html'))) {
-  throw "No existe $front\index.html. Compilar primero: cd frontend; npm run build -- --mode hostinger"
+# La SPA sale de public/ versionada, no de frontend/dist, para desplegar
+# exactamente lo que está en el repositorio. Si no coinciden, correr publicar.ps1.
+if (-not (Test-Path (Join-Path $src 'public\index.html'))) {
+  throw "No existe $src\public\index.html. Correr primero: deploy/hostinger/publicar.ps1"
 }
 
 # --- staging: mismo contenido que el ZIP, sin node_modules ni .env ---
@@ -48,8 +49,7 @@ Copy-Item (Join-Path $src 'app.js')       $stage
 Copy-Item (Join-Path $src 'package.json') $stage
 Copy-Item (Join-Path $src 'src')          $stage -Recurse
 Copy-Item (Join-Path $src 'prisma')       $stage -Recurse
-Copy-Item $front (Join-Path $stage 'public') -Recurse
-Remove-Item (Join-Path $stage 'public\.htaccess') -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $src 'public')       $stage -Recurse
 
 # ⚠️  Empaquetar con `tar` a un ARCHIVO y después copiarlo. No canalizar el tar
 #     por una tubería de PowerShell: PS 5.1 trata las tuberías como texto y

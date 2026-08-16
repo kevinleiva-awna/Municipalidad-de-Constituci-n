@@ -180,7 +180,40 @@ verificar, mirar el contenido y no el código de estado.
 
 ---
 
-## Despliegue por SSH (sin panel)
+## Desplegar
+
+Tres vías, en orden de preferencia.
+
+### 1. Push a GitHub (la buena)
+
+Hostinger reconstruye solo al recibir un push en la rama conectada.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy/hostinger/publicar.ps1
+git add -A; git commit -m "..."; git push
+```
+
+`publicar.ps1` compila la SPA y la deja en `deploy/preprod/backend/public/`, que
+**se versiona**. El *Root directory* de la app es esa carpeta del backend y desde
+ahí Hostinger no alcanza `frontend/`, así que el build tiene que viajar hecho.
+
+> Sí, son artefactos de build en git — 44 archivos, ~800 KB por versión. Se acepta
+> a cambio de no depender de un entorno de build remoto: **lo que se prueba local
+> es exactamente lo que se publica**. La alternativa (mover el *Root directory* a
+> la raíz del repo con un build command que navegue a carpetas hermanas) depende
+> de tres comportamientos que la documentación de Hostinger no confirma.
+>
+> `publicar.ps1` borra `public/` antes de copiar: Vite hashea los nombres y sin
+> limpiar se acumularían los assets de todas las versiones.
+
+**Esta vía elimina el retroceso silencioso.** El panel y nosotros desplegamos desde
+el mismo repositorio: si alguien aprieta *Save and redeploy*, reconstruye lo mismo.
+
+Sobre la rama: la que se conecte pasa a ser el disparador de producción. Conviene
+una rama dedicada (`produccion`) en vez de `main`, para que trabajar en main no
+publique sin querer.
+
+### 2. SSH (para urgencias)
 
 `POST /api/_mantenimiento/reiniciar` mata el proceso para que el supervisor lo
 relance leyendo el código nuevo del disco. Con eso, actualizar no requiere entrar
@@ -231,17 +264,19 @@ con el código viejo en memoria. (El frontend es distinto: LiteSpeed sirve
 > El script tampoco corre `npm install`. Si cambian las dependencias, hay que
 > desplegar por panel o instalarlas a mano por SSH.
 
----
-
-## Empaquetar y desplegar
+### 3. ZIP por panel (mientras GitHub no esté conectado)
 
 ```powershell
-cd frontend; npm run build -- --mode hostinger
+powershell -ExecutionPolicy Bypass -File deploy/hostinger/publicar.ps1
 powershell -ExecutionPolicy Bypass -File deploy/hostinger/empaquetar.ps1
 ```
 
 Genera `deploy/hostinger/cultura-somoscultura.zip`, que se sube en
 **Deployments → Settings and redeploy → Upload new files**.
+
+El ZIP toma la SPA de `public/` versionada y no de `frontend/dist`, para que
+contenga exactamente lo mismo que el repositorio y que lo que Hostinger
+reconstruiría desde GitHub. Una sola fuente de verdad.
 
 La carpeta interna se llama `cultura-preprod/backend` a propósito: es la ruta que el
 panel tiene guardada en *Root directory*. Renombrarla obliga a cambiarla también ahí.

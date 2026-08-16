@@ -1,49 +1,60 @@
-# Actualización desde el panel de Hostinger
+# Conectar el sitio al repositorio de GitHub
 
 Instrucciones para quien tenga acceso al hPanel de `somoscultura.app`.
-Son unos minutos.
 
-> El sitio ya está activo. Esto es una actualización, no una puesta en marcha.
-> La configuración inicial (campo *Entry file* y las nueve variables) está
-> documentada en `README.md`.
+Hoy cada actualización requiere que ustedes suban un archivo al panel. Conectando
+la aplicación al repositorio, las actualizaciones se aplican solas y dejan de
+depender de ustedes. **Es la última vez que necesitamos molestarlos con esto.**
+
+> El sitio ya está activo y funcionando. Esto cambia de dónde toma el código, no
+> lo que hace.
 
 ---
 
-## 1. Agregar una variable nueva
+## Antes de empezar: anotar la configuración actual
 
-Menú lateral → **Environment variables** → **Add**
+**Este paso no es opcional.** Es posible que conectar el repositorio requiera
+volver a crear la aplicación, y en ese caso hay que recargar la configuración a
+mano. Sin este respaldo, el sitio queda caído hasta reconstruirla.
 
-| Nombre | Valor |
-|---|---|
-| `RESTART_TOKEN` | *(lo enviamos por separado — es una clave)* |
+1. Menú lateral → **Environment variables** → botón **"Mostrar todos los valores"**
+2. Sacar una captura donde se lean **las diez variables completas**, nombre y valor.
+3. Menú lateral → **Deployments → Settings and redeploy** → captura de esa pantalla
+   (interesan *Node version*, *Build command*, *Root directory* y *Entry file*).
 
-Sirve para que podamos aplicar las actualizaciones sin molestarlos cada vez.
-Sin esta variable la función queda desactivada, que es el comportamiento seguro
-por defecto.
+Guarden esas dos capturas antes de tocar nada.
 
-> Después de guardar, usar **"Mostrar todos los valores"** y confirmar que el
-> valor quedó tal cual se envió, sin comillas ni espacios alrededor.
->
-> Este panel ya alteró un valor una vez: a `DATABASE_URL` le cambió el comienzo
-> `mysql://` por `http://` y el sitio dejó de conectarse a la base. Conviene
-> revisar siempre después de guardar.
+---
 
-## 2. Subir el archivo
+## Conectar el repositorio
 
-**Deployments → Settings and redeploy** → sección *Source files* →
-**Upload new files** → elegir el `.zip` que enviamos.
+En **Deployments**, buscar la opción de cambiar el origen del código a un
+repositorio de GitHub. Según la versión del panel puede aparecer como
+*Connect repository*, *GitHub*, o dentro de *Source files*.
 
-Ningún otro campo se modifica: *Entry file* sigue siendo `app.js`.
+Les vamos a pasar por separado:
 
-## 3. Guardar
+- El nombre del repositorio
+- La rama que hay que conectar
 
-**Save and redeploy** y esperar a que termine.
+**Sobre el acceso:** Hostinger conecta una cuenta de GitHub por hosting. El
+repositorio es nuestro, así que el hosting quedaría vinculado a nuestra cuenta de
+GitHub — es el arreglo habitual cuando el desarrollo lo lleva un proveedor
+externo. Si prefieren que el repositorio esté a nombre de la Municipalidad,
+avísennos y lo transferimos antes de conectar: es preferible resolverlo ahora y no
+después.
 
-## 4. Comprobar
+> **Si no encuentran la opción**, deténganse y mándennos una captura de la
+> pantalla de *Deployments*. Puede que en este plan haya que recrear la
+> aplicación, y eso preferimos coordinarlo en vivo y no por correo.
+
+---
+
+## Comprobar
 
 Abrir `https://somoscultura.app` — debe verse el sitio normalmente.
 
-Si algo falla, en el menú lateral está **Runtime logs**: enviarnos una captura.
+Si algo falla, en el menú lateral está **Runtime logs**: mándennos una captura.
 
 ---
 
@@ -52,9 +63,8 @@ Si algo falla, en el menú lateral está **Runtime logs**: enviarnos una captura
 - **No modificar `DATABASE_URL`.** Está correcta. Si parece que le falta un
   carácter al final de la contraseña, **no agregarlo**: la contraseña real de la
   base no lo tiene y agregarlo rompe la conexión.
-- **No mover la carpeta de la aplicación** dentro de `public_html`. Quedaría
-  accesible desde internet y expondría las claves.
+- **No borrar variables de entorno.** Aunque se recree la aplicación, se vuelven a
+  cargar las mismas.
 - **No ejecutar comandos de base de datos** que ofrezca el panel (`migrate`,
-  `reset`, `seed`). La base ya está cargada y verificada; volver a correrlos
-  puede borrar datos.
-- **No compartir el `RESTART_TOKEN`.** Quien lo tenga puede reiniciar el sitio.
+  `reset`, `seed`). La base ya está cargada y verificada; volver a correrlos puede
+  borrar datos.
