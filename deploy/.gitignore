@@ -25,3 +25,6 @@ preprod/backend/package-lock.json
 
 # Permite commitear lo importante (estructura, README, scripts, .htaccess, schema MySQL, seed)
 !preprod/frontend-dist/.htaccess
+
+# Bundle de Hostinger — se regenera con empaquetar.ps1, no se versiona
+hostinger/*.zip
