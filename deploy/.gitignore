@@ -28,3 +28,6 @@ preprod/backend/package-lock.json
 
 # Bundle de Hostinger — se regenera con empaquetar.ps1, no se versiona
 hostinger/*.zip
+
+# Token del endpoint de reinicio — secreto, nunca se versiona
+hostinger/.restart-token

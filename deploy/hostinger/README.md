@@ -180,6 +180,59 @@ verificar, mirar el contenido y no el código de estado.
 
 ---
 
+## Despliegue por SSH (sin panel)
+
+`POST /api/_mantenimiento/reiniciar` mata el proceso para que el supervisor lo
+relance leyendo el código nuevo del disco. Con eso, actualizar no requiere entrar
+al panel:
+
+```powershell
+cd frontend; npm run build -- --mode hostinger
+powershell -ExecutionPolicy Bypass -File deploy/hostinger/desplegar.ps1
+```
+
+El script copia el código sobre la versión activa, llama al endpoint y espera a
+que el sitio vuelva, verificando `/api/health` **y** `/api/eventos` — lo primero
+solo prueba que el proceso vive; lo segundo, que además llega a la base.
+
+### Por qué hace falta un endpoint para esto
+
+El proceso Node no es visible desde SSH: `pgrep` no lo encuentra aunque el sitio
+funcione, porque corre en otro contexto. Y no recicla solo — medido el 2026-08-16,
+llevaba 20 horas corriendo sin reiniciarse. Sin reinicio explícito, copiar
+archivos del backend por SSH no sirve de nada: quedan en disco y el proceso sigue
+con el código viejo en memoria. (El frontend es distinto: LiteSpeed sirve
+`public/` desde el disco, así que la SPA se actualiza con solo copiar.)
+
+### Requisitos y resguardos
+
+- Necesita `RESTART_TOKEN` cargado en *Environment variables* del panel. **Sin esa
+  variable la ruta queda deshabilitada**, no abierta: sin token sería un botón
+  público para tumbar el sitio en bucle.
+- El token va en la cabecera `X-Restart-Token`, nunca en la URL: las query strings
+  quedan en los logs de acceso y en el historial de cualquier proxy.
+- Se compara en tiempo constante, y tanto un token inválido como la ruta
+  deshabilitada devuelven **404** — no 401 — para no confirmar que existe.
+- Localmente el token vive en `deploy/hostinger/.restart-token`, que está en
+  `.gitignore`. También se puede pasar por `$env:CULTURA_RESTART_TOKEN`.
+- La ruta se monta **antes** de la puerta de disponibilidad de `/api`, para que
+  funcione con la base caída — que es justo cuando hace falta reiniciar.
+- Sale con **código 1**, no 0: está verificado que el supervisor relanza tras una
+  salida con error; tras una salida limpia no se comprobó, y si no relanzara el
+  sitio quedaría caído hasta que alguien entre al panel.
+
+> ⚠️  **Esta vía no reemplaza al ZIP.** Cada *Save and redeploy* del panel extrae
+> el ZIP en una carpeta de versión nueva y repunta `current`: todo lo desplegado
+> por SSH se pierde **en silencio** y el sitio retrocede a la última versión
+> subida por panel. Después de cada despliegue por SSH, regenerar el ZIP con
+> `empaquetar.ps1` y guardarlo. Es la deuda que paga esta autonomía; la
+> alternativa sin deuda es acceso compartido al panel.
+>
+> El script tampoco corre `npm install`. Si cambian las dependencias, hay que
+> desplegar por panel o instalarlas a mano por SSH.
+
+---
+
 ## Empaquetar y desplegar
 
 ```powershell

@@ -35,6 +35,10 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Reinicio remoto. VA ANTES de la puerta de disponibilidad a propósito: tiene que
+// funcionar con la base caída, que es justo cuando hace falta reiniciar.
+app.use('/api/_mantenimiento', require('./routes/mantenimiento.routes'));
+
 // Puerta de disponibilidad de la base.
 //
 // Toda ruta de /api que consulte datos espera la MISMA promesa de conexión (ver
