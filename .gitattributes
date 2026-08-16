@@ -1,0 +1,16 @@
+# El build de la SPA se versiona (ver deploy/hostinger/README.md) y no debe sufrir
+# conversión de saltos de línea.
+#
+# ⚠️  Sin esto, con core.autocrlf=true en Windows el checkout entrega los assets
+#     con CRLF mientras el checkout que hace Hostinger en Linux los entrega con
+#     LF. El ZIP armado en Windows llevaría bytes distintos de los que la
+#     plataforma reconstruye desde GitHub, que es exactamente la divergencia que
+#     versionar el build pretende evitar: lo que se prueba tiene que ser lo que
+#     se publica, byte a byte.
+deploy/preprod/backend/public/** -text
+
+# Los scripts de PowerShell se ejecutan solo en Windows.
+*.ps1 text eol=crlf
+
+# Lo que corre en el servidor va siempre con LF, se edite donde se edite.
+*.sh text eol=lf
